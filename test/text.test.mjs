@@ -108,6 +108,10 @@ test('表格表头和单元格要翻译', () => {
 
 test('工具条、短标签和代码标记不翻译，长 summary 和表头仍翻译', () => {
   assert.equal(T.shouldTranslateOwner({ tag: 'DIV', role: '', textLength: 40 }, [{ tag: 'DIV', role: 'toolbar' }]), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'DIV', role: 'switch', textLength: 18 }, []), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'DIV', role: 'option', textLength: 24 }, [{ tag: 'DIV', role: 'listbox' }]), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'DIV', role: 'treeitem', textLength: 20 }, [{ tag: 'DIV', role: 'tree' }]), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'TD', role: 'gridcell', textLength: 40 }, [{ tag: 'DIV', role: 'grid' }]), true);
   assert.equal(T.shouldTranslateOwner({ tag: 'A', role: 'tab', textLength: 12 }, []), false);
   assert.equal(T.shouldTranslateOwner({ tag: 'LABEL', role: '', textLength: 8 }, []), false);
   assert.equal(T.shouldTranslateOwner({ tag: 'SUMMARY', role: '', textLength: 12 }, []), false);
