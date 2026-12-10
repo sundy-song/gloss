@@ -26,12 +26,44 @@
   height: auto !important;
 }
 
-/* 只有译文自己落在 flex / grid 容器里时才占满一行 */
-.dsbt-zh-row {
-  flex: 1 0 100% !important;
-  grid-column: 1 / -1 !important;
+/* 横排 flex 才允许换行，让译文独占下一行；竖排不能用 100% 主轴，否则卡片被拉高。 */
+[data-dsbt-fit="flex"] {
+  flex-wrap: wrap !important;
+  min-width: 0 !important;
+}
+
+.dsbt-zh-row,
+.dsbt-zh-row + .dsbt-terms,
+.dsbt-zh-row + .dsbt-note-card,
+.dsbt-zh-row + .dsbt-terms + .dsbt-note-card {
+  flex: 1 1 100% !important;
+  width: 100% !important;
   min-width: 0 !important;
   max-width: 100% !important;
+  box-sizing: border-box !important;
+}
+
+.dsbt-zh-column,
+.dsbt-zh-column + .dsbt-terms,
+.dsbt-zh-column + .dsbt-note-card,
+.dsbt-zh-column + .dsbt-terms + .dsbt-note-card {
+  flex: 0 0 auto !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  align-self: stretch !important;
+  box-sizing: border-box !important;
+}
+
+.dsbt-zh-grid,
+.dsbt-zh-grid + .dsbt-terms,
+.dsbt-zh-grid + .dsbt-note-card,
+.dsbt-zh-grid + .dsbt-terms + .dsbt-note-card {
+  grid-column: 1 / -1 !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
 }
 
 /* 段落编号：让「第几段原文 ↔ 第几段译文」一眼对上 */
@@ -101,6 +133,9 @@ dd > .dsbt-zh {
   padding: 0 !important;
   border: 0 !important;
   background: transparent !important;
+  box-sizing: border-box !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
 }
 
 .dsbt-term {
@@ -175,6 +210,9 @@ dd > .dsbt-zh {
 /* 笔记：贴在对应段落下面的一张玻璃卡片 */
 .dsbt-note-card {
   display: flex !important;
+  box-sizing: border-box !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
   align-items: flex-start;
   gap: 0.55em;
   margin: 0.45em 0 0.9em !important;

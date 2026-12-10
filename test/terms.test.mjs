@@ -47,6 +47,17 @@ test('只有常见词时不硬凑', () => {
   assert.deepEqual(list, []);
 });
 
+test('句首大写的搭配仍留下，句中人名不留', () => {
+  const list = T.extractCandidates('Working memory is how readers hold a shadow root.', { limit: 2 })
+    .map((x) => x.text.toLowerCase());
+  assert.equal(list[0], 'working memory', list.join(' / '));
+  const names = T.extractCandidates('Readers met Sam Altman after the product launch.', { limit: 4 })
+    .map((x) => x.text.toLowerCase());
+  ['sam altman', 'altman', 'sam'].forEach((word) => {
+    assert.equal(names.includes(word), false, word + ' 出现在 ' + names.join(' / '));
+  });
+});
+
 test('搭配优先于缩写，working memory 会留下', () => {
   const list = T.extractCandidates('Readers rely on working memory when a paragraph mentions the API twice.', { limit: 4 })
     .map((x) => x.text.toLowerCase());

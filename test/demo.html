@@ -187,6 +187,40 @@
       }
       .dark-box p { margin: 0; }
 
+      .row-card {
+        display: flex;
+        flex-wrap: nowrap;
+        align-items: center;
+        gap: 12px;
+        margin: 12px 0;
+        padding: 12px 14px;
+        border-radius: 14px;
+        background: #fff;
+        max-width: 100%;
+      }
+      .row-card > span:last-child { flex: 1; min-width: 0; }
+      .row-mark {
+        flex: none;
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+        background: #d9dde6;
+        text-align: center;
+        line-height: 36px;
+        font-size: 12px;
+        font-weight: 700;
+      }
+      .col-card {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin: 12px 0 8px;
+        padding: 14px 16px;
+        border-radius: 14px;
+        background: #fff;
+        max-width: 280px;
+      }
+
       footer {
         max-width: 760px;
         margin: 44px auto 0;
@@ -316,6 +350,14 @@
 }</div>
       <div class="dark-box">
         <p>This container is dark even when the operating system theme is light. The number and the term chip should stay readable against this background.</p>
+      </div>
+      <div class="row-card">
+        <span class="row-mark">Aa</span>
+        <span>Working memory holds the last few words while you read a paragraph about a rate limit.</span>
+      </div>
+      <div class="col-card">
+        <strong>Inside a column</strong>
+        <span>The shadow root stays inside this card, and the translation should grow the card downward instead of sideways.</span>
       </div>
 
       <footer>

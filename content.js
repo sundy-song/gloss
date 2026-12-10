@@ -334,7 +334,7 @@
       if (!shadow || shadow.__dsbtObserved || !shadowHasProse(shadow)) return;
       ensureShadowStyle(shadow);
       try {
-        observer.observe(shadow, { childList: true, subtree: true });
+        observer.observe(shadow, OBSERVE_OPTS);
         shadow.__dsbtObserved = true;
       } catch (e) {
         /* 封闭的 Shadow DOM 从外面拿不到 shadowRoot */
@@ -524,9 +524,23 @@
     return node;
   }
 
-  function flexOrGrid(el) {
-    const display = displayOf(el);
-    return display === 'flex' || display === 'inline-flex' || display === 'grid' || display === 'inline-grid';
+  function applyFit(owner, node) {
+    if (!owner || !node || !T.translationFit) return;
+    let dir = 'row';
+    try {
+      dir = getComputedStyle(owner).flexDirection || 'row';
+    } catch (e) {
+      dir = 'row';
+    }
+    const fit = T.translationFit({ display: displayOf(owner), flexDirection: dir });
+    if (fit === 'row') {
+      node.classList.add('dsbt-zh-row');
+      owner.setAttribute('data-dsbt-fit', 'flex');
+    } else if (fit === 'column') {
+      node.classList.add('dsbt-zh-column');
+    } else if (fit === 'grid') {
+      node.classList.add('dsbt-zh-grid');
+    }
   }
 
   function saveOverride(sourceText, zh) {
@@ -586,7 +600,7 @@
     if (!following || APPEND_INSIDE.has(owner.tagName)) owner.appendChild(node);
     else owner.insertBefore(node, ref.nextSibling);
 
-    if (flexOrGrid(owner)) node.classList.add('dsbt-zh-row');
+    applyFit(owner, node);
 
     bindZhEdit(node, job.text);
     node.addEventListener('mouseenter', () => {
@@ -727,6 +741,7 @@
       box.setAttribute('data-dsbt-terms', '');
       box.setAttribute('lang', zhAttrName());
       zhNode.insertAdjacentElement('afterend', box);
+      applyFit(owner, box);
     }
 
     box.textContent = '';
@@ -861,6 +876,7 @@
     } catch (e) {
       /* ignore */
     }
+    queryAllDeep('[data-dsbt-fit]').forEach((el) => el.removeAttribute('data-dsbt-fit'));
     clearShadowStyles();
     state.pendingFull = false;
     queuedOwners.clear();
@@ -1578,18 +1594,21 @@
   const styledShadows = new Set();
   let sharedSheet = null;
 
-  const SHADOW_CSS = [
+    const SHADOW_CSS = [
     '.dsbt-zh{display:block !important;box-sizing:border-box !important;min-width:0 !important;max-width:100% !important;',
     'margin:.35em 0 .8em !important;padding:.1em 0 .1em .72em !important;border-left:2px solid rgba(96,100,112,.38) !important;',
     'color:inherit !important;background:transparent !important;font-family:inherit !important;',
     'font-size:calc(.96em * var(--dsbt-zh-scale, 1)) !important;line-height:1.62 !important;white-space:normal !important;',
     'overflow-wrap:anywhere;word-break:break-word;unicode-bidi:isolate}',
-    '.dsbt-zh-row{flex:1 0 100% !important;grid-column:1 / -1 !important;min-width:0 !important;max-width:100% !important}',
-    '.dsbt-terms{display:flex !important;flex-wrap:wrap;gap:.38em;margin:-.3em 0 .95em .72em !important}',
+    '[data-dsbt-fit="flex"]{flex-wrap:wrap !important;min-width:0 !important}',
+    '.dsbt-zh-row,.dsbt-zh-row+.dsbt-terms,.dsbt-zh-row+.dsbt-note-card,.dsbt-zh-row+.dsbt-terms+.dsbt-note-card{flex:1 1 100% !important;width:100% !important;min-width:0 !important;max-width:100% !important;box-sizing:border-box !important}',
+    '.dsbt-zh-column,.dsbt-zh-column+.dsbt-terms,.dsbt-zh-column+.dsbt-note-card,.dsbt-zh-column+.dsbt-terms+.dsbt-note-card{flex:0 0 auto !important;width:100% !important;min-width:0 !important;max-width:100% !important;align-self:stretch !important;box-sizing:border-box !important}',
+    '.dsbt-zh-grid,.dsbt-zh-grid+.dsbt-terms,.dsbt-zh-grid+.dsbt-note-card,.dsbt-zh-grid+.dsbt-terms+.dsbt-note-card{grid-column:1 / -1 !important;width:100% !important;min-width:0 !important;max-width:100% !important;box-sizing:border-box !important}',
+    '.dsbt-terms{display:flex !important;flex-wrap:wrap;gap:.38em;margin:-.3em 0 .95em .72em !important;min-width:0 !important;max-width:100% !important;box-sizing:border-box !important}',
     '.dsbt-term{display:inline-flex !important;gap:.4em;padding:.14em .62em !important;border-radius:999px !important;',
-    'border:1px solid rgba(24,26,35,.12) !important;background:rgba(118,122,132,.1) !important;color:#17181c !important;',
+    'border:1px solid rgba(24,26,35,.12) !important;background:rgba(118,122,132,.1) !important;color:inherit !important;',
     'font-size:calc(.78em * var(--dsbt-zh-scale, 1)) !important;line-height:1.75 !important}',
-    '.dsbt-term i{font-style:normal !important;color:#7c7f8a !important}',
+    '.dsbt-term i{font-style:normal !important;color:inherit !important;opacity:.72}',
     ':host([data-dsbt-theme="dark"]) .dsbt-zh{border-left-color:rgba(190,194,204,.5) !important}',
     ':host([data-dsbt-theme="dark"]) .dsbt-term{background:rgba(255,255,255,.08) !important;',
     'border-color:rgba(255,255,255,.12) !important;color:#e9eaef !important}',
@@ -1718,6 +1737,7 @@
     try {
       owner.removeAttribute('data-dsbt-hide-src');
       owner.removeAttribute('data-dsbt-hit');
+      owner.removeAttribute('data-dsbt-fit');
     } catch (e) {
       /* ignore */
     }
@@ -1767,7 +1787,10 @@
     let theme = false;
     for (const m of mutations) {
       if (m.type === 'attributes') {
-        if (m.target && m.target.nodeType === 1) displayCache.delete(m.target);
+        if (m.target && m.target.nodeType === 1 && !isOurNode(m.target)) {
+          displayCache.delete(m.target);
+          if (m.target.querySelectorAll) m.target.querySelectorAll('*').forEach((child) => displayCache.delete(child));
+        }
         const target = m.target;
         if (
           target === document.documentElement ||
@@ -1822,14 +1845,16 @@
     }, 700);
   });
 
+  const OBSERVE_OPTS = {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ['class', 'style']
+  };
+
   try {
-    observer.observe(document.documentElement, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-      attributes: true,
-      attributeFilter: ['class', 'style']
-    });
+    observer.observe(document.documentElement, OBSERVE_OPTS);
   } catch (e) {
     /* ignore */
   }

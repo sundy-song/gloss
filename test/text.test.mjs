@@ -137,6 +137,16 @@ test('等宽预格式和符号密集的块像代码', () => {
   assert.equal(T.looksLikeCode('function ready(){ return fetch("/api"); }', { fontFamily: 'Georgia', whiteSpace: 'normal' }), true);
 });
 
+test('横排 flex 占满一行，竖排不拉高，grid 跨列', () => {
+  assert.equal(T.translationFit({ display: 'flex', flexDirection: 'row' }), 'row');
+  assert.equal(T.translationFit({ display: 'inline-flex', flexDirection: 'row-reverse' }), 'row');
+  assert.equal(T.translationFit({ display: 'flex', flexDirection: 'column' }), 'column');
+  assert.equal(T.translationFit({ display: 'flex', flexDirection: 'column-reverse' }), 'column');
+  assert.equal(T.translationFit({ display: 'grid', flexDirection: 'row' }), 'grid');
+  assert.equal(T.translationFit({ display: 'inline-grid' }), 'grid');
+  assert.equal(T.translationFit({ display: 'block' }), '');
+});
+
 test('又矮又横跨视口的粘性条是顶栏', () => {
   assert.equal(T.isStickyChrome({ position: 'sticky', height: 64, width: 1000, viewportWidth: 1100 }), true);
   assert.equal(T.isStickyChrome({ position: 'fixed', height: 400, width: 1000, viewportWidth: 1100 }), false);
