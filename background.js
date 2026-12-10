@@ -393,27 +393,36 @@ function parseJsonLoose(content) {
 function proseSystemPrompt(lang) {
   const key = normalizeLang(lang);
   const name = (LANG_NAMES[key] || [String(lang || ''), String(lang || ''), String(lang || '')])[0];
-  const lead = key === 'zh'
-    ? '你在给正在看英文原文的人补一句中文。'
-    : key === 'zh-Hant'
-      ? '你在给正在看英文原文的人补一句繁体中文。'
-      : '你在给正在看原文的人补一句' + name + '。句子要短，用口语，英文术语和专名留下。';
-  return [
-    lead,
-    '用口语写出这句在说什么，句子短，顺，像在旁边解释，不要像公告或教科书。',
-    '术语、产品名、人名、代码、网址和数字按原文留下，不要翻译，也不要音译。',
-    '{{0}} 这类占位符原样保留。',
-    '不要加开头，不要总结，不要写「意为」「该」「进行」。',
-    '只返回 JSON：{"translations":["…"]}，条数和顺序与输入相同。'
-  ].join('\n');
+  const lines = [];
+  if (key === 'zh') {
+    lines.push('你在给正在看英文原文的人补一句中文。');
+    lines.push('用口语写出这句在说什么，句子短，顺，像在旁边解释，不要像公告或教科书。');
+    lines.push('按中文自己的说法重讲。不要搬英文的被动和长从句，不要写「被…所」「通过…来」。');
+  } else if (key === 'zh-Hant') {
+    lines.push('你在给正在看英文原文的人补一句繁体中文。');
+    lines.push('用口语写出这句在说什么，句子短，顺，像在旁边解释，不要像公告或教科书。');
+    lines.push('按繁体中文自己的说法重讲。不要搬英文的被动和长从句，不要写「被…所」「通过…来」。');
+  } else {
+    lines.push('你在给正在看原文的人补一句' + name + '。');
+    lines.push('句子用' + name + '口语来写，要短，像在旁边解释，不要像公告或教科书。不要写成中文。');
+    lines.push('按' + name + '自己的说法重讲，不要把英文的被动和长从句原样搬过来。');
+  }
+  lines.push('术语、产品名、人名、代码、网址和数字按原文留下，不要翻译，也不要音译。');
+  lines.push('{{0}} 这类占位符原样保留。');
+  lines.push('不要加开头，不要总结，不要写「意为」「该」「进行」。');
+  lines.push('只返回 JSON：{"translations":["…"]}，条数和顺序与输入相同。');
+  return lines.join('\n');
 }
 
 function glossSystemPrompt(lang) {
   const key = normalizeLang(lang);
   const name = key === 'zh' ? '中文' : key === 'zh-Hant' ? '繁体中文' : (LANG_NAMES[key] || [String(lang || '')])[0];
+  const line = key === 'zh' || key === 'zh-Hant'
+    ? '只给一个最常用的' + name + '说法，不要造句，不要解释，不要写「指的是」「意为」。'
+    : '只给一个最常用的' + name + '说法，不要造句，不要解释，不要写成中文。';
   return [
     '每个字符串是一个英文词，或两三个词的搭配。',
-    '只给一个最常用的' + name + '说法，不要造句，不要解释。',
+    line,
     '产品名和人名原样保留。',
     '只返回 JSON：{"translations":["…"]}，条数和顺序与输入相同。'
   ].join('\n');

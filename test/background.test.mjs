@@ -294,6 +294,7 @@ await test('正文和词卡使用不同的短提示，并带上温度', async ()
   const prose = [
     '你在给正在看英文原文的人补一句中文。',
     '用口语写出这句在说什么，句子短，顺，像在旁边解释，不要像公告或教科书。',
+    '按中文自己的说法重讲。不要搬英文的被动和长从句，不要写「被…所」「通过…来」。',
     '术语、产品名、人名、代码、网址和数字按原文留下，不要翻译，也不要音译。',
     '{{0}} 这类占位符原样保留。',
     '不要加开头，不要总结，不要写「意为」「该」「进行」。',
@@ -301,7 +302,7 @@ await test('正文和词卡使用不同的短提示，并带上温度', async ()
   ].join('\n');
   const gloss = [
     '每个字符串是一个英文词，或两三个词的搭配。',
-    '只给一个最常用的中文说法，不要造句，不要解释。',
+    '只给一个最常用的中文说法，不要造句，不要解释，不要写「指的是」「意为」。',
     '产品名和人名原样保留。',
     '只返回 JSON：{"translations":["…"]}，条数和顺序与输入相同。'
   ].join('\n');
@@ -310,6 +311,11 @@ await test('正文和词卡使用不同的短提示，并带上温度', async ()
   assert.equal(ctx.proseSystemPrompt('zh').includes('值得注意的是'), false);
   assert.equal(ctx.proseSystemPrompt('zh').includes('综上所述'), false);
   assert.equal(ctx.proseSystemPrompt('zh').includes('precise translation engine'), false);
+  assert.match(ctx.proseSystemPrompt('ja'), /补一句日语/);
+  assert.match(ctx.proseSystemPrompt('ja'), /不要写成中文/);
+  assert.equal(ctx.proseSystemPrompt('ja').includes('补一句中文'), false);
+  assert.match(ctx.glossSystemPrompt('ja'), /日语/);
+  assert.match(ctx.glossSystemPrompt('ja'), /不要写成中文/);
 
   fetchImpl = async (url, init) => {
     const body = JSON.parse(init.body);
