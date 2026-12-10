@@ -22,7 +22,7 @@ Abre `chrome://extensions`, activa el modo de desarrollador y elige **Cargar des
 - Se traducen el texto, las listas y las tablas, **dentro** del bloque. La página no se ensancha.
 - La navegación, los botones, las etiquetas cortas, las filas de enlaces y el código siguen en inglés. Una palabra en `<code>` se queda en la frase.
 - OpenAI, Claude y los nombres de personas se dejan como están.
-- La ficha solo sale si la expresión merece una pausa. Dos como mucho por párrafo, una vez en la página. Pulsa para guardar. Bórrala en la ventana.
+- La ficha aparece solo cuando la expresión merece una pausa. Dos como mucho por párrafo, una vez en la página. Pulsa para guardar. Bórrala en la ventana.
 - <kbd>Alt</kbd>+<kbd>E</kbd> exporta HTML, PDF o Markdown.
 
 Un componente abierto con un párrafo de verdad se traduce, con estilos. Un shadow root cerrado no se puede leer. La guía larga está en [USAGE.md](USAGE.md) (en chino).

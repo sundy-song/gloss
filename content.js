@@ -176,6 +176,53 @@
     return false;
   }
 
+  function inChromeBar(el) {
+    if (!T.isChromeBar) return false;
+    let node = el;
+    let depth = 0;
+    while (node && node.nodeType === 1 && depth < 8) {
+      if (node.tagName === 'TABLE' || node.tagName === 'THEAD' || node.tagName === 'TBODY' || node.tagName === 'TR' || node.tagName === 'TD' || node.tagName === 'TH') {
+        node = node.parentElement;
+        depth += 1;
+        continue;
+      }
+      const display = displayOf(node);
+      if (display === 'flex' || display === 'inline-flex' || display === 'grid' || display === 'inline-grid') {
+        let dir = 'row';
+        let height = 0;
+        try {
+          dir = getComputedStyle(node).flexDirection || 'row';
+        } catch (e) {
+          dir = 'row';
+        }
+        try {
+          height = node.getBoundingClientRect().height;
+        } catch (e) {
+          height = 0;
+        }
+        const childLengths = [];
+        let hasLongParagraph = false;
+        node.childNodes.forEach((child) => {
+          if (!child || child.nodeType !== 1) return;
+          if (child.hasAttribute && (child.hasAttribute('data-dsbt-block') || child.hasAttribute('data-dsbt-terms'))) return;
+          const len = T.normalize(child.textContent || '').length;
+          childLengths.push(len);
+          if (len > 80) hasLongParagraph = true;
+        });
+        if (T.isChromeBar({
+          display: display,
+          flexDirection: dir,
+          height: height,
+          childLengths: childLengths,
+          hasLongParagraph: hasLongParagraph
+        })) return true;
+      }
+      node = node.parentElement;
+      depth += 1;
+    }
+    return false;
+  }
+
   function inStickyBar(el) {
     if (!T.isStickyChrome) return false;
     const viewport = window.innerWidth || 0;
@@ -418,7 +465,7 @@
         { tag: owner.tagName, role: owner.getAttribute('role') || '', textLength: text.length, code },
         chain
       )) continue;
-      if (inLinkCluster(owner) || inStickyBar(owner)) continue;
+      if (inLinkCluster(owner) || inStickyBar(owner) || inChromeBar(owner)) continue;
 
       jobs.push({ owner, nodes, text, kind: 'block' });
     }
@@ -592,7 +639,7 @@
 
   function insertBlock(job, zh) {
     const owner = job.owner;
-    if (!owner || inStickyBar(owner)) return null;
+    if (!owner || inStickyBar(owner) || inChromeBar(owner)) return null;
     const ref = insertionRef(job);
     const phrasing = PHRASING_TAGS.has(owner.tagName);
     const node = makeZhNode(zh, job.n, phrasing);

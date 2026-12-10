@@ -133,7 +133,9 @@ test('链接密集且没有长段落时当作导航', () => {
 
 test('等宽预格式和符号密集的块像代码', () => {
   assert.equal(T.looksLikeCode('const x = 1;', { fontFamily: 'ui-monospace, monospace', whiteSpace: 'pre-wrap' }), true);
+  assert.equal(T.looksLikeCode('import React from "react";', { fontFamily: 'Liberation Mono', whiteSpace: 'nowrap' }), true);
   assert.equal(T.looksLikeCode('Reading documentation is slow and careful.', { fontFamily: 'Georgia', whiteSpace: 'normal' }), false);
+  assert.equal(T.looksLikeCode('Reading documentation is slow and careful.', { fontFamily: 'Georgia', whiteSpace: 'nowrap' }), false);
   assert.equal(T.looksLikeCode('function ready(){ return fetch("/api"); }', { fontFamily: 'Georgia', whiteSpace: 'normal' }), true);
 });
 
@@ -149,8 +151,41 @@ test('横排 flex 占满一行，竖排不拉高，grid 跨列', () => {
 
 test('又矮又横跨视口的粘性条是顶栏', () => {
   assert.equal(T.isStickyChrome({ position: 'sticky', height: 64, width: 1000, viewportWidth: 1100 }), true);
+  assert.equal(T.isStickyChrome({ position: 'sticky', height: 56, width: 700, viewportWidth: 1200 }), true);
+  assert.equal(T.isStickyChrome({ position: 'sticky', height: 56, width: 280, viewportWidth: 1200 }), false);
   assert.equal(T.isStickyChrome({ position: 'fixed', height: 400, width: 1000, viewportWidth: 1100 }), false);
   assert.equal(T.isStickyChrome({ position: 'static', height: 48, width: 1000, viewportWidth: 1100 }), false);
+});
+
+test('一行高、子项短的横排是工具条', () => {
+  assert.equal(T.isChromeBar({
+    display: 'flex',
+    flexDirection: 'row',
+    height: 48,
+    childLengths: [8, 12, 6, 14],
+    hasLongParagraph: false
+  }), true);
+  assert.equal(T.isChromeBar({
+    display: 'flex',
+    flexDirection: 'column',
+    height: 48,
+    childLengths: [8, 12, 6],
+    hasLongParagraph: false
+  }), false);
+  assert.equal(T.isChromeBar({
+    display: 'flex',
+    flexDirection: 'row',
+    height: 180,
+    childLengths: [8, 12, 6],
+    hasLongParagraph: false
+  }), false);
+  assert.equal(T.isChromeBar({
+    display: 'grid',
+    flexDirection: 'row',
+    height: 40,
+    childLengths: [40, 90, 12],
+    hasLongParagraph: true
+  }), false);
 });
 
 test('深色按背景亮度，透明时才看系统', () => {

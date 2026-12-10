@@ -178,6 +178,15 @@
         font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         white-space: pre-wrap;
       }
+      .file-line {
+        margin: 0;
+        padding: 0 12px;
+        overflow-x: auto;
+        background: #f6f8fa;
+        color: #1f2328;
+        font: 12px/20px "Liberation Mono", ui-monospace, monospace;
+        white-space: nowrap;
+      }
       .dark-box {
         margin: 12px 0 8px;
         padding: 16px 18px;
@@ -348,6 +357,8 @@
       <div class="mono-block">function ready() {
   return fetch("/api");
 }</div>
+      <div class="file-line">import React from "react";</div>
+      <div class="file-line">export function readFile(path) { return path; }</div>
       <div class="dark-box">
         <p>This container is dark even when the operating system theme is light. The number and the term chip should stay readable against this background.</p>
       </div>

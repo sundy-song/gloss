@@ -29,6 +29,6 @@ Un composant ouvert qui contient un paragraphe est traduit, avec les styles. Un 
 
 ## Ton
 
-Seule **l’API personnalisée** change le ton : une note courte, les termes anglais gardés. Une pastille, c’est un équivalent, pas une phrase.
+Seule **l’API personnalisée** change le ton : une note courte, les termes anglais gardés. Une pastille donne un équivalent, pas une phrase.
 
 Le **modèle intégré de Chrome** et **Google** n’ont pas de réglage de ton. Le mode automatique prend l’un des deux et n’appelle pas votre clé.
