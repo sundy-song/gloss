@@ -77,4 +77,125 @@ test('isTranslatable：西语等拉丁目标一律翻译', () => {
   assert.equal(T.isTranslatable('1234 ---', 'es'), false);
 });
 
+console.log('翻译范围');
+
+test('表格表头和单元格要翻译', () => {
+  const tableAncestors = [{ tag: 'TR', role: '' }, { tag: 'THEAD', role: '' }, { tag: 'TABLE', role: '' }];
+  assert.equal(T.shouldTranslateOwner({ tag: 'TH', role: '', textLength: 7 }, tableAncestors), true);
+  assert.equal(
+    T.shouldTranslateOwner({ tag: 'TD', role: '', textLength: 42 }, [
+      { tag: 'TR', role: '' },
+      { tag: 'TBODY', role: '' },
+      { tag: 'TABLE', role: '' }
+    ]),
+    true
+  );
+  assert.equal(T.shouldTranslateOwner({ tag: 'CAPTION', role: '', textLength: 16 }, [{ tag: 'TABLE', role: '' }]), true);
+  assert.equal(T.shouldTranslateOwner({ tag: 'LI', role: '', textLength: 28 }, [{ tag: 'UL', role: '' }]), true);
+});
+
+test('页眉导航页脚侧栏、按钮和短链接不翻译', () => {
+  assert.equal(T.shouldTranslateOwner({ tag: 'P', role: '', textLength: 80 }, [{ tag: 'NAV', role: '' }]), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'P', role: '', textLength: 80 }, [{ tag: 'HEADER', role: '' }]), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'P', role: '', textLength: 80 }, [{ tag: 'FOOTER', role: '' }]), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'TD', role: '', textLength: 20 }, [{ tag: 'TABLE', role: '' }, { tag: 'ASIDE', role: '' }]), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'DIV', role: 'navigation', textLength: 20 }, []), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'BUTTON', role: '', textLength: 4 }, []), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'P', role: 'button', textLength: 12 }, []), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'A', role: '', textLength: 8 }, [{ tag: 'P', role: '' }]), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'A', role: '', textLength: 80 }, [{ tag: 'ARTICLE', role: '' }]), true);
+  assert.equal(T.shouldTranslateOwner({ tag: 'P', role: '', textLength: 80 }, [{ tag: 'ARTICLE', role: '' }]), true);
+});
+
+test('只有记住开启的顶层页面才自动扫描', () => {
+  assert.equal(T.shouldAutoScan({ topFrame: true, siteRemembered: true, autoRun: true }), true);
+  assert.equal(T.shouldAutoScan({ topFrame: true, siteRemembered: false, autoRun: true }), false);
+  assert.equal(T.shouldAutoScan({ topFrame: false, siteRemembered: true, autoRun: true }), false);
+  assert.equal(T.shouldAutoScan({ topFrame: true, siteRemembered: true, autoRun: false }), false);
+});
+
+test('网站键用主机名，file 页单独成键', () => {
+  assert.equal(T.hostFromUrl('https://Docs.Example.com/a'), 'docs.example.com');
+  assert.equal(T.hostFromUrl('https://www.example.com/'), 'www.example.com');
+  assert.equal(T.hostFromUrl('https://docs.example.com/'), 'docs.example.com');
+  assert.notEqual(T.hostFromUrl('https://www.example.com/'), T.hostFromUrl('https://example.com/'));
+  assert.equal(T.siteKeyFromLocation({ hostname: '', protocol: 'file:' }), 'file');
+});
+
+console.log('专名');
+
+test('产品名和人名留在译文里，普通句子仍翻译', () => {
+  const sentence = 'The team shipped Claude after Sam Altman joined OpenAI.';
+  const names = T.findProperNouns(sentence).map((span) => span.text);
+  assert.deepEqual(names, ['Claude', 'Sam Altman', 'OpenAI']);
+  const masked = T.maskProperNouns(sentence);
+  assert.equal(masked.text.includes('Claude'), false);
+  assert.equal(masked.text.includes('Sam Altman'), false);
+  assert.equal(masked.text.includes('OpenAI'), false);
+  assert.ok(masked.text.includes('team') && masked.text.includes('shipped'), masked.text);
+  const restored = T.restoreProperNouns('团队发布了 {{0}}，在 {{1}} 加入 {{2}} 之后。', masked.slots);
+  assert.ok(restored.includes('Claude'), restored);
+  assert.ok(restored.includes('Sam Altman'), restored);
+  assert.ok(restored.includes('OpenAI'), restored);
+  assert.ok(restored.includes('团队'), restored);
+  assert.equal(restored.includes('{{'), false);
+});
+
+test('句首的产品名也保留，普通句首词仍交给翻译', () => {
+  const names = T.findProperNouns('Claude writes with OpenAI models.').map((span) => span.text);
+  assert.ok(names.includes('Claude'), names.join(','));
+  assert.ok(names.includes('OpenAI'), names.join(','));
+  assert.deepEqual(T.findProperNouns('Reading the documentation helps a lot.'), []);
+  assert.deepEqual(T.findProperNouns('Hello there, save your changes.'), []);
+});
+
+console.log('builtinTargets / 长段落 / 笔记键');
+test('内置模型按目标语言取标签，日语不是中文', () => {
+  assert.deepEqual(T.builtinTargets('ja'), ['ja']);
+  assert.deepEqual(T.builtinTargets('ko'), ['ko']);
+  assert.deepEqual(T.builtinTargets('es'), ['es']);
+  assert.deepEqual(T.builtinTargets('zh-TW'), ['zh-Hant', 'zh-TW']);
+  assert.deepEqual(T.builtinTargets('zh'), ['zh', 'zh-Hans']);
+});
+
+test('长段落切块后仍保留结尾，不截成 2400', () => {
+  const sentence = 'This is a sentence about reading. ';
+  const text = sentence.repeat(80).trim();
+  assert.ok(text.length > 2400);
+  const prepared = T.prepareJobText(text);
+  assert.equal(prepared.text, T.normalize(text));
+  assert.ok(prepared.parts.length > 1);
+  assert.ok(prepared.parts[prepared.parts.length - 1].endsWith('reading.'));
+  assert.equal(prepared.parts.join(' '), prepared.text);
+});
+
+test('有空译文时不把整段当成完成', () => {
+  assert.equal(T.joinTranslations(['你好', ''], 'zh'), '');
+  assert.equal(T.joinTranslations(['你好', '世界'], 'zh'), '你好世界');
+  assert.equal(T.joinTranslations(['Hola', 'mundo'], 'es'), 'Hola mundo');
+});
+
+test('占位符被改掉时仍留下原文专名', () => {
+  const slots = [
+    { token: '{{0}}', text: 'Claude' },
+    { token: '{{1}}', text: 'OpenAI' }
+  ];
+  assert.equal(T.restoreProperNouns('团队发布了【0】，随后是【1】。', slots), '团队发布了Claude，随后是OpenAI。');
+  const dropped = T.restoreProperNouns('团队发布了模型。', slots);
+  assert.ok(dropped.includes('Claude'), dropped);
+  assert.ok(dropped.includes('OpenAI'), dropped);
+});
+
+test('笔记键丢掉查询串并保留 hash，旧查询键归并一次', () => {
+  assert.equal(T.notePageKey('https://ex.com/a?utm=1#s'), 'https://ex.com/a#s');
+  assert.equal(T.notePageKey('https://ex.com/a?utm=1'), 'https://ex.com/a');
+  const merged = T.mergeNoteMap({
+    'https://ex.com/a?utm=1': [{ id: '1', note: '甲' }],
+    'https://ex.com/a?utm=2': [{ id: '2', note: '乙' }, { id: '1', note: '重复' }]
+  });
+  assert.equal(merged.changed, true);
+  assert.deepEqual(Object.keys(merged.map), ['https://ex.com/a']);
+  assert.deepEqual(merged.map['https://ex.com/a'].map((rec) => rec.id), ['1', '2']);
+});
+
 console.log('\n' + passed + ' tests passed');

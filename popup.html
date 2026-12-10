@@ -11,10 +11,10 @@
         <span class="mark" aria-hidden="true"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3.2" y="7.4" width="17.6" height="3.1" rx="1.55" fill="currentColor"/><rect x="3.2" y="13.4" width="10.9" height="3.1" rx="1.55" fill="currentColor" opacity=".42"/></svg></span>
         <div class="brand-text">
           <h1 class="wordmark">gloss<span class="tick">.</span></h1>
-          <p class="tagline">夹译 · 英文网页双语阅读</p>
+          <p class="tagline">夹译 · 英文网页对照阅读</p>
         </div>
       </div>
-      <label class="switch" title="开启 / 关闭本页翻译">
+      <label class="switch" title="开启或关闭当前网站的翻译，并记住。其他网站不受影响">
         <input type="checkbox" id="enabled" />
         <span class="slider"></span>
       </label>
@@ -66,6 +66,16 @@
           <input type="checkbox" id="learn" checked />
           <span>学词：给每段挑 2–4 个术语 / 搭配，标注在译文下面</span>
         </label>
+
+        <label class="check">
+          <input type="checkbox" id="shadow" />
+          <span>深入组件内部（开放的 Shadow DOM，默认关）</span>
+        </label>
+
+        <div class="vocab" id="vocabBox">
+          <div class="price-title">生词本</div>
+          <div class="usage-list" id="vocabList"><p class="empty">还没有生词。点页面上的词卡即可保存。</p></div>
+        </div>
 
         <label class="field">
           <span class="label">翻译引擎</span>
@@ -190,11 +200,12 @@
     <div class="message" id="message"></div>
 
     <footer>
-      <span><kbd>Alt</kbd> + <kbd>T</kbd> 开关 · <kbd>Alt</kbd> + <kbd>E</kbd> 导出</span>
+      <span><kbd>Alt</kbd> + <kbd>T</kbd> 当前网站 · <kbd>Alt</kbd> + <kbd>E</kbd> 导出</span>
       <span id="version">v1.3.0</span>
     </footer>
 
     <script src="lib/pricing.js"></script>
+    <script src="lib/text.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

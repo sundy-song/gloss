@@ -3,17 +3,23 @@
  */
 'use strict';
 
-importScripts('lib/pricing.js');
+importScripts('lib/pricing.js', 'lib/text.js');
 const Price = (typeof self !== 'undefined' ? self : globalThis).DSBTPrice;
+const Text = (typeof self !== 'undefined' ? self : globalThis).DSBTText;
 
 const SETTINGS_KEY = 'dsbt:settings';
+const SITES_KEY = 'dsbt:sites';
 const USAGE_KEY = 'dsbt:usage';
+const OVERRIDES_KEY = 'dsbt:overrides';
+const VOCAB_KEY = 'dsbt:vocab';
 
 const DEFAULTS = {
   enabled: false,
   autoRun: true,
   mode: 'bilingual',
   lang: 'zh',
+  learn: true,
+  shadow: false,
   engine: 'auto',
   apiBase: 'https://api.deepseek.com/v1',
   apiKey: '',
@@ -45,12 +51,51 @@ async function setSettings(patch) {
   return next;
 }
 
-async function updateBadge() {
+/**
+ * 开关按网站记住。键是主机名（含 www、不含路径）。
+ * true：这个域名下次自动开。false 或缺失：保持关。
+ * 不再用 settings.enabled 把所有标签一起翻。
+ */
+function hostFromUrl(url) {
+  return Text && Text.hostFromUrl ? Text.hostFromUrl(url) : '';
+}
+
+async function getSites() {
+  const res = await chrome.storage.local.get(SITES_KEY);
+  const map = res ? res[SITES_KEY] : null;
+  return map && typeof map === 'object' ? map : {};
+}
+
+function isSiteOn(sites, host) {
+  return !!(host && sites && sites[host] === true);
+}
+
+async function isSiteEnabled(host) {
+  const sites = await getSites();
+  return isSiteOn(sites, host);
+}
+
+async function setSiteEnabled(host, on) {
+  const sites = await getSites();
+  if (!host) return sites;
+  sites[host] = on === true;
+  await chrome.storage.local.set({ [SITES_KEY]: sites });
+  return sites;
+}
+
+async function setTabBadge(tabId, on) {
+  if (tabId == null) return;
   try {
-    const s = await getSettings();
-    const on = s.enabled === true;
-    await chrome.action.setBadgeBackgroundColor({ color: '#8a8e99' });
-    await chrome.action.setBadgeText({ text: on ? '译' : '' });
+    await chrome.action.setBadgeBackgroundColor({ color: '#8a8e99', tabId });
+    await chrome.action.setBadgeText({ text: on ? '译' : '', tabId });
+  } catch (e) {
+    /* ignore */
+  }
+}
+
+async function clearGlobalBadge() {
+  try {
+    await chrome.action.setBadgeText({ text: '' });
   } catch (e) {
     /* ignore */
   }
@@ -59,7 +104,7 @@ async function updateBadge() {
 chrome.runtime.onInstalled.addListener(async () => {
   const res = await chrome.storage.local.get(SETTINGS_KEY);
   if (!res || !res[SETTINGS_KEY]) await chrome.storage.local.set({ [SETTINGS_KEY]: DEFAULTS });
-  updateBadge();
+  clearGlobalBadge();
   try {
     const maybe = chrome.action.setTitle({ title: 'Gloss · 夹译' });
     if (maybe && typeof maybe.catch === 'function') maybe.catch(() => {});
@@ -68,11 +113,7 @@ chrome.runtime.onInstalled.addListener(async () => {
   }
 });
 
-chrome.runtime.onStartup.addListener(() => updateBadge());
-
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes[SETTINGS_KEY]) updateBadge();
-});
+chrome.runtime.onStartup.addListener(() => clearGlobalBadge());
 
 /* ------------------------------------------------------------------ */
 /* 缓存（内存 LRU，Service Worker 重启后自动失效）                      */
@@ -104,6 +145,28 @@ function cacheSet(key, value) {
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+/** 网络错误和 429 可以再试。401 / 403 不重试。 */
+function isRetryableError(err) {
+  const msg = String((err && err.message) || err || '');
+  if (/\b401\b|\b403\b|unauthorized|forbidden/i.test(msg)) return false;
+  return /failed to fetch|networkerror|network request|load failed|timeout|timed out|超时|abort|\b429\b|rate limit|too many requests|请求过于频繁/i.test(msg);
+}
+
+async function withRetry(fn, attempts) {
+  const n = attempts || 3;
+  let last;
+  for (let i = 0; i < n; i += 1) {
+    try {
+      return await fn();
+    } catch (e) {
+      last = e;
+      if (!isRetryableError(e) || i === n - 1) throw e;
+      await sleep(250 * (i + 1));
+    }
+  }
+  throw last;
 }
 
 const LANG_NAMES = {
@@ -185,11 +248,13 @@ async function ensureOffscreen() {
 async function callOffscreen(payload, timeoutMs) {
   await ensureOffscreen();
   const send = () => chrome.runtime.sendMessage(Object.assign({ channel: 'dsbt:offscreen' }, payload));
-  const race = (p, ms) =>
-    Promise.race([
-      p,
-      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))
-    ]);
+  const race = (p, ms) => {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('timeout')), ms);
+    });
+    return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+  };
 
   try {
     return await race(send(), timeoutMs || 60000);
@@ -239,7 +304,7 @@ let googleProbeCache = { at: 0, ok: false };
 async function googleTranslateOne(text, lang) {
   const tl = langNames(lang)[2];
   const url =
-    'https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=' +
+    'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=' +
     encodeURIComponent(tl) +
     '&dt=t&q=' +
     encodeURIComponent(text);
@@ -257,14 +322,26 @@ async function googleTranslateOne(text, lang) {
 }
 
 async function googleTranslate(texts, lang) {
+  const errors = [];
   const out = await mapPool(texts, 5, async (text) => {
     try {
-      return await googleTranslateOne(text, lang);
+      const value = await withRetry(() => googleTranslateOne(text, lang), 3);
+      if (!String(value || '').trim()) {
+        errors.push(new Error('Google 返回空译文'));
+        return '';
+      }
+      return value;
     } catch (e) {
+      errors.push(e);
       return '';
     }
   });
-  if (!out.some((x) => x)) throw new Error('Google 翻译不可用（接口无法访问）');
+  if (errors.length) {
+    const err = new Error(describeError(errors[0]));
+    err.partialResults = out;
+    err.retryable = errors.some((e) => isRetryableError(e) || /空译文/.test(String((e && e.message) || e)));
+    throw err;
+  }
   return out;
 }
 
@@ -321,7 +398,9 @@ async function customTranslate(texts, lang, settings) {
     'Translate every string of the input JSON array into ' + target + '. ' +
     'Some strings are single terms or short collocations; translate them as a dictionary would, ' +
     'giving the most common meaning in that field rather than a full sentence. ' +
-    'Keep code identifiers, URLs, e-mail addresses, numbers and product names unchanged. ' +
+    'Keep code identifiers, URLs, e-mail addresses and numbers unchanged. ' +
+    'Keep product names and personal names exactly as written (for example OpenAI, Claude, or a person\'s name); do not translate or transliterate them. ' +
+    'Placeholder tokens such as {{0}} must be copied unchanged. ' +
     'Preserve the original meaning and tone; do not add explanations. ' +
     'Return ONLY a JSON object like {"translations":["…","…"]} with exactly the same number of items in the same order.';
 
@@ -360,13 +439,13 @@ async function customTranslate(texts, lang, settings) {
 
   let data;
   try {
-    data = await request(body);
+    data = await withRetry(() => request(body), 3);
   } catch (e) {
-    // 某些兼容接口不支持 response_format，去掉后重试
-    if (/400|response_format|json_object/i.test(String(e.message))) {
+    // 某些兼容接口不支持 response_format，去掉后重试。401 不会进到这里的重试。
+    if (/\b400\b|response_format|json_object/i.test(String(e.message))) {
       const fallback = Object.assign({}, body);
       delete fallback.response_format;
-      data = await request(fallback);
+      data = await withRetry(() => request(fallback), 3);
     } else {
       throw e;
     }
@@ -377,7 +456,12 @@ async function customTranslate(texts, lang, settings) {
   const list = parsed && (Array.isArray(parsed) ? parsed : parsed.translations);
   if (!Array.isArray(list)) throw new Error('接口返回内容不是预期的 JSON 数组');
   const out = texts.map((_, i) => (typeof list[i] === 'string' ? list[i] : ''));
-  if (!out.some(Boolean)) throw new Error('接口未返回译文');
+  if (out.some((item) => !String(item || '').trim())) {
+    const err = new Error(out.some(Boolean) ? '接口有条目没有译文' : '接口未返回译文');
+    err.partialResults = out;
+    err.retryable = true;
+    throw err;
+  }
   return { results: out, usage: (data && data.usage) || null, model: body.model };
 }
 
@@ -389,14 +473,22 @@ async function resolveEngine(settings) {
   if (settings.engine && settings.engine !== 'auto') return settings.engine;
   const lang = normalizeLang(settings.lang);
 
-  // 已下载的内置模型优先：离线、免费、不出本机
+  // 自动模式永远不走自定义 API。填了 Key 也要手动选「自定义 API」才会计费。
+  // 顺序：已下载的内置模型 → Google → 回落到内置并提示下载。
   const avail = await builtinAvailability(lang);
   if (avail === 'available') return 'builtin';
-  // 用户配了自己的 Key，说明网络/合规上更可控，优先用它
-  if (settings.apiKey && settings.apiBase) return 'custom';
   if (await probeGoogle()) return 'google';
-  // 还没下载模型：走内置，由页面里的按钮触发一次性下载
   return 'builtin';
+}
+
+function protectText(text) {
+  if (!Text || typeof Text.maskProperNouns !== 'function') return { text: String(text || ''), slots: [] };
+  return Text.maskProperNouns(text);
+}
+
+function restoreText(text, slots) {
+  if (!Text || typeof Text.restoreProperNouns !== 'function') return text;
+  return Text.restoreProperNouns(text, slots);
 }
 
 async function translateWith(engine, texts, lang, settings) {
@@ -410,6 +502,69 @@ async function translateWith(engine, texts, lang, settings) {
   throw new Error('未知翻译引擎：' + engine);
 }
 
+function overrideKey(lang, text) {
+  return normalizeLang(lang) + '\n' + String(text || '');
+}
+
+async function readOverrides() {
+  const res = await chrome.storage.local.get(OVERRIDES_KEY);
+  const map = res && res[OVERRIDES_KEY];
+  return map && typeof map === 'object' ? map : {};
+}
+
+function overrideText(entry) {
+  if (!entry) return '';
+  if (typeof entry === 'string') return entry.trim();
+  return String(entry.zh || '').trim();
+}
+
+async function setOverride({ lang, text, zh, url }) {
+  const src = String(text || '');
+  const value = String(zh || '').trim();
+  if (!src || !value) return { ok: false, error: '缺少原文或译文' };
+  const all = await readOverrides();
+  all[overrideKey(lang, src)] = { zh: value, url: String(url || ''), at: Date.now() };
+  const keys = Object.keys(all);
+  if (keys.length > 2000) {
+    keys
+      .sort((a, b) => ((all[a] && all[a].at) || 0) - ((all[b] && all[b].at) || 0))
+      .slice(0, keys.length - 2000)
+      .forEach((key) => delete all[key]);
+  }
+  await chrome.storage.local.set({ [OVERRIDES_KEY]: all });
+  return { ok: true };
+}
+
+async function clearOverridesForPage(url) {
+  const page = Text && Text.notePageKey ? Text.notePageKey(url) : '';
+  if (!page) return { ok: true };
+  const all = await readOverrides();
+  const next = {};
+  Object.keys(all).forEach((key) => {
+    const entry = all[key];
+    const entryUrl = entry && typeof entry === 'object' ? entry.url : '';
+    const entryPage = entryUrl && Text && Text.notePageKey ? Text.notePageKey(entryUrl) : '';
+    if (entryPage === page) return;
+    next[key] = entry;
+  });
+  await chrome.storage.local.set({ [OVERRIDES_KEY]: next });
+  return { ok: true };
+}
+
+async function addVocab({ word, zh, url }) {
+  const w = String(word || '').trim();
+  const z = String(zh || '').trim();
+  if (!w || !z) return { ok: false, error: '缺少生词' };
+  const res = await chrome.storage.local.get(VOCAB_KEY);
+  const list = Array.isArray(res && res[VOCAB_KEY]) ? res[VOCAB_KEY] : [];
+  const key = w.toLowerCase();
+  const next = list.filter((item) => String((item && item.word) || '').toLowerCase() !== key);
+  next.unshift({ word: w, zh: z, url: String(url || ''), at: Date.now() });
+  const capped = next.slice(0, 500);
+  await chrome.storage.local.set({ [VOCAB_KEY]: capped });
+  return { ok: true, count: capped.length };
+}
+
 async function handleTranslate(msg) {
   const texts = Array.isArray(msg.texts) ? msg.texts.map((t) => String(t == null ? '' : t)) : [];
   if (!texts.length) return { ok: true, results: [], engine: 'none' };
@@ -421,54 +576,99 @@ async function handleTranslate(msg) {
   try {
     engine = await resolveEngine(settings);
   } catch (e) {
-    return { ok: false, error: describeError(e), engine: 'none' };
+    return { ok: false, error: describeError(e), engine: 'none', retryable: isRetryableError(e) };
   }
 
+  const prepared = texts.map((text) => protectText(text));
   const results = new Array(texts.length).fill('');
   const missing = [];
+  const overrides = await readOverrides();
   texts.forEach((text, i) => {
+    const custom = overrideText(overrides[overrideKey(lang, text)]);
+    if (custom) {
+      results[i] = custom;
+      return;
+    }
     const hit = cacheGet(engine + '|' + lang + '|' + text);
     if (hit !== undefined) results[i] = hit;
     else missing.push(i);
   });
 
   if (missing.length) {
-    const unique = [];
+    const jobs = [];
     const seen = new Set();
     for (const i of missing) {
       const t = texts[i];
       if (!t || seen.has(t)) continue;
       seen.add(t);
-      unique.push(t);
+      jobs.push({ text: t, masked: prepared[i].text, slots: prepared[i].slots });
     }
+
+    const applyOutputs = (outList) => {
+      const map = new Map();
+      const restored = [];
+      jobs.forEach((job, i) => {
+        const raw = String((outList && outList[i]) || '').trim();
+        const zh = raw ? restoreText(raw, job.slots) : '';
+        restored.push(zh);
+        if (zh) {
+          map.set(job.text, zh);
+          cacheSet(engine + '|' + lang + '|' + job.text, zh);
+        }
+      });
+      missing.forEach((i) => {
+        const zh = map.get(texts[i]);
+        if (zh) results[i] = zh;
+      });
+      return restored;
+    };
 
     let payload;
     try {
-      payload = await translateWith(engine, unique, lang, settings);
+      payload = await translateWith(engine, jobs.map((job) => job.masked), lang, settings);
     } catch (e) {
-      return { ok: false, error: describeError(e), engine, needsGesture: !!(e && e.needsGesture) };
+      const partial = e && Array.isArray(e.partialResults) ? e.partialResults : null;
+      if (partial) {
+        const restored = applyOutputs(partial);
+        try {
+          await recordUsage({
+            engine,
+            model: (e && e.model) || settings.model || engine,
+            inputs: jobs.map((job) => job.text),
+            outputs: restored,
+            usage: null,
+            settings
+          });
+        } catch (err) {
+          /* 统计失败不影响翻译本身 */
+        }
+        return {
+          ok: false,
+          partial: true,
+          results,
+          error: describeError(e),
+          retryable: !!(e && e.retryable),
+          engine,
+          needsGesture: !!(e && e.needsGesture)
+        };
+      }
+      return {
+        ok: false,
+        error: describeError(e),
+        engine,
+        needsGesture: !!(e && e.needsGesture),
+        retryable: !!(e && e.retryable) || isRetryableError(e)
+      };
     }
 
-    const out = payload.results;
-    const map = new Map();
-    unique.forEach((t, i) => {
-      const zh = String((out && out[i]) || '').trim();
-      if (zh) {
-        map.set(t, zh);
-        cacheSet(engine + '|' + lang + '|' + t, zh);
-      }
-    });
-    missing.forEach((i) => {
-      const zh = map.get(texts[i]);
-      if (zh) results[i] = zh;
-    });
+    const restored = applyOutputs(payload.results);
 
     try {
       await recordUsage({
         engine,
         model: payload.model || settings.model || engine,
-        inputs: unique,
-        outputs: out,
+        inputs: jobs.map((job) => job.text),
+        outputs: restored,
         usage: payload.usage,
         settings
       });
@@ -527,6 +727,7 @@ async function readUsage() {
     version: 1,
     total: Object.assign(emptyBucket(), raw.total || {}),
     byDay: raw.byDay && typeof raw.byDay === 'object' ? raw.byDay : {},
+    byDayModel: raw.byDayModel && typeof raw.byDayModel === 'object' ? raw.byDayModel : {},
     byModel: raw.byModel && typeof raw.byModel === 'object' ? raw.byModel : {},
     byEngine: raw.byEngine && typeof raw.byEngine === 'object' ? raw.byEngine : {},
     updatedAt: raw.updatedAt || 0
@@ -558,6 +759,9 @@ async function recordUsage({ engine, model, inputs, outputs, usage, settings }) 
   const day = todayKey();
   if (!u.byDay[day]) u.byDay[day] = emptyBucket();
   addInto(u.byDay[day], entry);
+  if (!u.byDayModel[day]) u.byDayModel[day] = {};
+  if (!u.byDayModel[day][model]) u.byDayModel[day][model] = emptyBucket();
+  addInto(u.byDayModel[day][model], entry);
   if (!u.byModel[model]) u.byModel[model] = emptyBucket();
   addInto(u.byModel[model], entry);
   if (!u.byEngine[engine]) u.byEngine[engine] = emptyBucket();
@@ -565,11 +769,22 @@ async function recordUsage({ engine, model, inputs, outputs, usage, settings }) 
 
   const days = Object.keys(u.byDay).sort();
   if (days.length > USAGE_DAYS_KEPT) {
-    days.slice(0, days.length - USAGE_DAYS_KEPT).forEach((d) => delete u.byDay[d]);
+    days.slice(0, days.length - USAGE_DAYS_KEPT).forEach((d) => {
+      delete u.byDay[d];
+      delete u.byDayModel[d];
+    });
   }
   u.updatedAt = Date.now();
   await chrome.storage.local.set({ [USAGE_KEY]: u });
   return u;
+}
+
+function costOfBucket(bucket, modelName, pricing) {
+  const price = Price.resolvePrice(modelName, pricing);
+  return Price.costOf(
+    { promptTokens: bucket && bucket.prompt, completionTokens: bucket && bucket.completion },
+    price
+  );
 }
 
 async function usageSummary() {
@@ -584,13 +799,23 @@ async function usageSummary() {
       bucket: u.byModel[name],
       price,
       // 用当前单价重算，改价后历史金额也会跟着更新
-      cost: Price.costOf({ promptTokens: u.byModel[name].prompt, completionTokens: u.byModel[name].completion }, price)
+      cost: costOfBucket(u.byModel[name], name, settingsNow.pricing)
     };
   });
+  const totalCost = models.reduce((sum, row) => sum + (Number(row.cost) || 0), 0);
+  const dayModels = u.byDayModel && u.byDayModel[day];
+  let todayCost = today.cost;
+  // 没有按模型拆开的旧记录，继续用当时存下的金额。
+  if (dayModels && typeof dayModels === 'object' && Object.keys(dayModels).length) {
+    todayCost = Object.keys(dayModels).reduce(
+      (sum, name) => sum + costOfBucket(dayModels[name], name, settingsNow.pricing),
+      0
+    );
+  }
   return {
     ok: true,
-    today,
-    total: u.total,
+    today: Object.assign({}, today, { cost: todayCost }),
+    total: Object.assign({}, u.total, { cost: totalCost }),
     byDay: u.byDay,
     models,
     engines: u.byEngine,
@@ -676,36 +901,98 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch((e) => sendResponse({ ok: false, error: describeError(e) }));
     return true;
   }
+
+  if (msg.type === 'dsbt:badge') {
+    const tabId = msg.tabId != null ? msg.tabId : sender && sender.tab && sender.tab.id;
+    setTabBadge(tabId, msg.on === true);
+    return;
+  }
+
+  if (msg.type === 'dsbt:override:set') {
+    setOverride(msg).then(sendResponse).catch((e) => sendResponse({ ok: false, error: describeError(e) }));
+    return true;
+  }
+
+  if (msg.type === 'dsbt:overrides:clear-page') {
+    clearOverridesForPage(msg.url || '').then(sendResponse).catch((e) => sendResponse({ ok: false, error: describeError(e) }));
+    return true;
+  }
+
+  if (msg.type === 'dsbt:vocab:add') {
+    addVocab(msg).then(sendResponse).catch((e) => sendResponse({ ok: false, error: describeError(e) }));
+    return true;
+  }
 });
 
 /* ------------------------------------------------------------------ */
 /* 快捷键                                                              */
 /* ------------------------------------------------------------------ */
 
-chrome.commands.onCommand.addListener(async (command) => {
+/** 快捷键落在内嵌框架里时，只翻那一个框架，不改网站记忆。 */
+async function focusedContentFrame(tabId) {
+  try {
+    if (!chrome.scripting || typeof chrome.scripting.executeScript !== 'function') {
+      return { top: true, frameId: 0 };
+    }
+    const results = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: () => {
+        let top = true;
+        try {
+          top = window.top === window;
+        } catch (e) {
+          top = false;
+        }
+        return { focused: document.hasFocus(), top };
+      }
+    });
+    const hit = (results || []).find((r) => r && r.result && r.result.focused && r.result.top === false);
+    if (hit && hit.frameId != null) return { top: false, frameId: hit.frameId };
+    return { top: true, frameId: 0 };
+  } catch (e) {
+    return { top: true, frameId: 0 };
+  }
+}
+
+async function handleCommand(command) {
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!tab || tab.id == null) return;
   if (command === 'toggle-translate') {
-    const s = await getSettings();
-    await setSettings({ enabled: s.enabled !== true });
+    const frame = await focusedContentFrame(tab.id);
+    if (frame && frame.top === false && frame.frameId != null) {
+      chrome.tabs.sendMessage(tab.id, { type: 'dsbt:frame-toggle' }, { frameId: frame.frameId }).catch(() => {});
+      return;
+    }
+    const host = hostFromUrl(tab.url || '');
+    if (!host) return;
+    const on = await isSiteEnabled(host);
+    await setSiteEnabled(host, !on);
+    await setTabBadge(tab.id, !on);
     return;
   }
   if (command === 'rescan-page') {
-    chrome.tabs.sendMessage(tab.id, { type: 'dsbt:scan' }).catch(() => {});
+    chrome.tabs.sendMessage(tab.id, { type: 'dsbt:rescan' }, { frameId: 0 }).catch(() => {});
     return;
   }
   if (command === 'export-page') {
-    const res = await chrome.tabs.sendMessage(tab.id, { type: 'dsbt:export' }).catch(() => null);
+    const res = await chrome.tabs.sendMessage(tab.id, { type: 'dsbt:export' }, { frameId: 0 }).catch(() => null);
     if (res && res.ok && res.model && Array.isArray(res.model.items) && res.model.items.length) {
       await openExport({ model: res.model }).catch(() => {});
     } else {
       try {
-        await chrome.action.setBadgeBackgroundColor({ color: '#b26a00' });
-        await chrome.action.setBadgeText({ text: '无译文' });
-        setTimeout(() => updateBadge(), 1600);
+        await chrome.action.setBadgeBackgroundColor({ color: '#b26a00', tabId: tab.id });
+        await chrome.action.setBadgeText({ text: '无译文', tabId: tab.id });
+        const host = hostFromUrl(tab.url || '');
+        setTimeout(() => {
+          isSiteEnabled(host).then((on) => setTabBadge(tab.id, on));
+        }, 1600);
       } catch (e) {
         /* ignore */
       }
     }
   }
+}
+
+chrome.commands.onCommand.addListener((command) => {
+  handleCommand(command).catch(() => {});
 });

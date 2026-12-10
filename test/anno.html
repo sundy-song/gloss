@@ -24,6 +24,7 @@ window.chrome = {
       get: function (k, cb) {
         var out = {};
         out['dsbt:settings'] = window.__settings;
+        out['dsbt:sites'] = { file: true };
         if (typeof cb === 'function') setTimeout(function () { cb(out); }, 0);
         return Promise.resolve(out);
       },

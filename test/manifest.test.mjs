@@ -161,7 +161,7 @@ test('批注不再改动页面节点（CSS Custom Highlight API）', () => {
 });
 
 test('学词层：术语提取与词卡样式', () => {
-  assert.ok(fs.existsSync(path.join(ROOT, 'lib/terms.js')), '缺少 lib/terms.js');
+  assert.ok(fs.existsSync(path.join(root, 'lib/terms.js')), '缺少 lib/terms.js');
   const cs = JSON.parse(read('manifest.json').toString('utf8')).content_scripts[0].js;
   assert.ok(cs.indexOf('lib/terms.js') === cs.indexOf('content.js') - 1, 'terms.js 必须在 content.js 之前加载');
   const js = read('content.js').toString('utf8');
@@ -194,6 +194,27 @@ test('默认关闭：用户不点开关就不会翻译', () => {
 test('批注在关闭状态下不生效', () => {
   const annotate = read('annotate.js').toString('utf8');
   assert.match(annotate, /if \(!state\.enabled\) return/, '批注未按开关拦截');
+});
+
+test('页面在读到网站记忆前保持关闭，并按范围收集', () => {
+  const content = read('content.js').toString('utf8');
+  assert.match(content, /const state = \{[\s\S]{0,240}enabled: false/);
+  assert.match(content, /shouldTranslateOwner/);
+  assert.match(content, /shouldAutoScan/);
+  assert.match(content, /dsbt:frame-toggle/);
+  const bg = read('background.js').toString('utf8');
+  assert.match(bg, /dsbt:sites/);
+  assert.match(bg, /自动模式永远不走自定义 API/);
+  assert.match(content, /builtinTargets/);
+  assert.doesNotMatch(content, /text\.slice\(0,\s*MAX_TEXT_PER_JOB\)/);
+  assert.match(content, /dsbt:rescan/);
+  assert.match(content, /继续翻完整页/);
+  assert.match(content, /data-dsbt-hide-src/);
+  assert.match(read('popup.js').toString('utf8'), /lib\/terms\.js/);
+  assert.match(read('popup.js').toString('utf8'), /annotate\.js/);
+  assert.match(read('offscreen.js').toString('utf8'), /ja:\s*\['ja'\]/);
+  assert.match(bg, /sl=auto/);
+  assert.match(read('popup.html').toString('utf8'), /深入组件内部/);
 });
 
 console.log('\n' + passed + ' tests passed');

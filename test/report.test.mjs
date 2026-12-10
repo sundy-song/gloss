@@ -152,4 +152,16 @@ test('Markdown 保留来源链接', () => {
   assert.ok(md.includes('https://example.com/docs/start'));
 });
 
+test('Markdown 遵守保留原文和笔记', () => {
+  const noEn = R.buildMarkdown(model, { includeOriginal: false, includeNotes: true });
+  assert.equal(noEn.includes('Read the documentation to get started.'), false);
+  assert.ok(noEn.includes('**阅读文档以开始使用。**'));
+  assert.ok(noEn.includes('> 笔记：这里说的重载是刷新页面'));
+  assert.ok(noEn.includes('重点'));
+  const noNotes = R.buildMarkdown(model, { includeOriginal: true, includeNotes: false });
+  assert.ok(noNotes.includes('Read the documentation to get started.'));
+  assert.equal(noNotes.includes('笔记'), false);
+  assert.equal(noNotes.includes('重点'), false);
+});
+
 console.log('\n' + passed + ' tests passed');

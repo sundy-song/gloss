@@ -49,24 +49,41 @@ function createChrome() {
       onInstalled: { addListener: (fn) => listeners.onInstalled.push(fn) },
       onStartup: { addListener: (fn) => listeners.onStartup.push(fn) },
       onMessage: { addListener: (fn) => listeners.onMessage.push(fn) },
+      sendMessage: async (msg) => {
+        if (msg && msg.channel === 'dsbt:offscreen') {
+          if (msg.type === 'availability') return { ok: true, availability: offscreenAvailability };
+          if (msg.type === 'translate') return { ok: true, results: (msg.texts || []).map(() => '') };
+        }
+        return undefined;
+      },
       lastError: null
     },
     action: {
-      setBadgeText: async () => {},
-      setBadgeBackgroundColor: async () => {},
+      setBadgeText: async (opts) => {
+        badgeOps.push(Object.assign({ kind: 'text' }, opts));
+      },
+      setBadgeBackgroundColor: async (opts) => {
+        badgeOps.push(Object.assign({ kind: 'color' }, opts));
+      },
       setTitle: async () => {}
     },
     commands: { onCommand: { addListener: () => {} } },
     tabs: {
-      query: async () => [],
-      sendMessage: async () => {},
+      query: async () => tabsQueryResult,
+      sendMessage: async (tabId, msg, opts) => {
+        tabMessages.push({ tabId, msg, opts });
+        return { ok: true };
+      },
       create: async (opts) => {
         createTabCalls.push(opts);
         return { id: 1 };
       }
     },
+    scripting: {
+      executeScript: async () => scriptingResults
+    },
     offscreen: {
-      hasDocument: async () => false,
+      hasDocument: async () => true,
       createDocument: async () => {
         throw new Error('不应在本次测试中创建 offscreen 文档');
       }
@@ -78,6 +95,11 @@ function createChrome() {
 
 let fetchCalls = [];
 let createTabCalls = [];
+let tabsQueryResult = [];
+let scriptingResults = [{ frameId: 0, result: { focused: true, top: true } }];
+let tabMessages = [];
+let badgeOps = [];
+let offscreenAvailability = 'unsupported';
 let fetchImpl = async () => {
   throw new Error('fetch not stubbed');
 };
@@ -101,6 +123,11 @@ function loadBackground() {
   };
   fetchCalls = [];
   createTabCalls = [];
+  tabsQueryResult = [];
+  scriptingResults = [{ frameId: 0, result: { focused: true, top: true } }];
+  tabMessages = [];
+  badgeOps = [];
+  offscreenAvailability = 'unsupported';
   const sandbox = {
     chrome: createChrome(),
     fetch: fakeFetch,
@@ -112,9 +139,11 @@ function loadBackground() {
   };
   vm.createContext(sandbox);
   // background.js 用 importScripts 加载 lib/pricing.js
-  sandbox.importScripts = (name) => {
-    const file = path.join(root, name);
-    vm.runInContext(fs.readFileSync(file, 'utf8'), sandbox, { filename: name });
+  sandbox.importScripts = (...names) => {
+    for (const name of names) {
+      const file = path.join(root, name);
+      vm.runInContext(fs.readFileSync(file, 'utf8'), sandbox, { filename: name });
+    }
   };
   vm.runInContext(source, sandbox, { filename: 'background.js' });
   return sandbox;
@@ -223,13 +252,36 @@ await test('接口返回被代码块包裹的 JSON 也能解析', async () => {
   same(res.results, ['译:Wrapped']);
 });
 
-await test('接口少返回条目时用空串补齐而不报错', async () => {
+await test('接口少返回条目时保留已有译文，空的不算成功', async () => {
   const ctx = loadBackground();
   fetchImpl = async () => customResponse({ translations: ['只有一个'] });
   const res = await ctx.handleTranslate({ texts: ['A', 'B'] });
-  assert.equal(res.ok, true);
+  assert.equal(res.ok, false);
+  assert.equal(res.partial, true);
+  assert.equal(res.retryable, true);
   assert.equal(res.results[0], '只有一个');
   assert.equal(res.results[1], '');
+});
+
+await test('译文保留产品名和人名，句子其余部分仍翻译', async () => {
+  const ctx = loadBackground();
+  fetchImpl = async (url, init) => {
+    const texts = JSON.parse(JSON.parse(init.body).messages[1].content).texts;
+    return customResponse({ translations: texts.map((t) => '译文 ' + t) });
+  };
+  const sentence = 'The team shipped Claude after Sam Altman joined OpenAI.';
+  const res = await ctx.handleTranslate({ texts: [sentence] });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const out = res.results[0];
+  assert.ok(out.includes('Claude'), out);
+  assert.ok(out.includes('Sam Altman'), out);
+  assert.ok(out.includes('OpenAI'), out);
+  assert.ok(out.includes('译文'), out);
+  const sent = JSON.parse(JSON.parse(fetchCalls[0].init.body).messages[1].content).texts[0];
+  assert.equal(sent.includes('OpenAI'), false, sent);
+  assert.equal(sent.includes('Claude'), false, sent);
+  assert.equal(sent.includes('Sam Altman'), false, sent);
+  assert.match(JSON.parse(fetchCalls[0].init.body).messages[0].content, /personal names|OpenAI/);
 });
 
 await test('请求体包含目标语言与模型名', async () => {
@@ -257,6 +309,109 @@ await test('chatEndpoint 处理已带路径的地址', async () => {
   assert.equal(ctx.chatEndpoint('https://x.com/v1/'), 'https://x.com/v1/chat/completions');
   assert.equal(ctx.chatEndpoint('https://x.com/v1/chat/completions'), 'https://x.com/v1/chat/completions');
   assert.throws(() => ctx.chatEndpoint(''));
+});
+
+console.log('\n自动引擎与按网站开关');
+
+function googlePayload(text) {
+  return {
+    ok: true,
+    status: 200,
+    async json() {
+      return [[[text, 'src', null, null]]];
+    }
+  };
+}
+
+await test('自动模式：内置模型已下载时用内置，不看 Key', async () => {
+  const ctx = loadBackground();
+  store['dsbt:settings'].engine = 'auto';
+  offscreenAvailability = 'available';
+  fetchImpl = async () => {
+    throw new Error('不应访问网络');
+  };
+  const engine = await ctx.resolveEngine(await ctx.getSettings());
+  assert.equal(engine, 'builtin');
+  assert.equal(fetchCalls.length, 0);
+});
+
+await test('自动模式：内置未下载时用 Google，即使填了 Key', async () => {
+  const ctx = loadBackground();
+  store['dsbt:settings'].engine = 'auto';
+  offscreenAvailability = 'unsupported';
+  fetchImpl = async (url) => {
+    assert.match(String(url), /translate\.googleapis\.com/);
+    return googlePayload('设置');
+  };
+  const engine = await ctx.resolveEngine(await ctx.getSettings());
+  assert.equal(engine, 'google');
+  assert.ok(fetchCalls.every((call) => String(call.url).includes('googleapis')));
+});
+
+await test('自动模式：内置和 Google 都不可用时回落内置，不调用自定义 API', async () => {
+  const ctx = loadBackground();
+  store['dsbt:settings'].engine = 'auto';
+  offscreenAvailability = 'unsupported';
+  fetchImpl = async (url) => {
+    if (String(url).includes('api.example.com')) throw new Error('不应调用自定义 API');
+    throw new Error('network');
+  };
+  const res = await ctx.handleTranslate({ texts: ['Hello there'] });
+  assert.equal(res.engine, 'builtin');
+  assert.ok(!fetchCalls.some((call) => String(call.url).includes('api.example.com')));
+});
+
+await test('手动选择自定义 API 才使用 Key', async () => {
+  const ctx = loadBackground();
+  store['dsbt:settings'].engine = 'custom';
+  fetchImpl = async (url, init) => {
+    const texts = JSON.parse(JSON.parse(init.body).messages[1].content).texts;
+    return customResponse({ translations: texts.map((t) => '译:' + t) });
+  };
+  const res = await ctx.handleTranslate({ texts: ['Hello there'] });
+  assert.equal(res.ok, true);
+  assert.equal(res.engine, 'custom');
+  assert.match(fetchCalls[0].url, /api\.example\.com/);
+});
+
+await test('开关按网站记住，不改全局 enabled', async () => {
+  const ctx = loadBackground();
+  store['dsbt:settings'].enabled = false;
+  await ctx.setSiteEnabled('docs.example.com', true);
+  assert.equal(await ctx.isSiteEnabled('docs.example.com'), true);
+  assert.equal(await ctx.isSiteEnabled('mail.example.com'), false);
+  assert.equal((await ctx.getSettings()).enabled, false);
+  await ctx.setSiteEnabled('docs.example.com', false);
+  assert.equal(await ctx.isSiteEnabled('docs.example.com'), false);
+});
+
+await test('Alt+T 切换当前网站，角标跟着这个标签', async () => {
+  const ctx = loadBackground();
+  store['dsbt:settings'].enabled = false;
+  tabsQueryResult = [{ id: 4, url: 'https://Docs.Example.com/guide' }];
+  scriptingResults = [{ frameId: 0, result: { focused: true, top: true } }];
+  await ctx.handleCommand('toggle-translate');
+  assert.equal(store['dsbt:sites']['docs.example.com'], true);
+  assert.equal(store['dsbt:settings'].enabled, false);
+  assert.ok(badgeOps.some((op) => op.kind === 'text' && op.text === '译' && op.tabId === 4));
+  await ctx.handleCommand('toggle-translate');
+  assert.equal(store['dsbt:sites']['docs.example.com'], false);
+  assert.equal(await ctx.isSiteEnabled('other.example.com'), false);
+});
+
+await test('Alt+T 在 iframe 里只翻该框架，不写网站记忆', async () => {
+  const ctx = loadBackground();
+  tabsQueryResult = [{ id: 4, url: 'https://news.example.com/a' }];
+  scriptingResults = [
+    { frameId: 0, result: { focused: false, top: true } },
+    { frameId: 7, result: { focused: true, top: false } }
+  ];
+  await ctx.handleCommand('toggle-translate');
+  assert.equal(store['dsbt:sites'], undefined);
+  assert.equal(tabMessages.length, 1);
+  assert.equal(tabMessages[0].msg.type, 'dsbt:frame-toggle');
+  assert.equal(tabMessages[0].opts.frameId, 7);
+  assert.equal(tabMessages[0].tabId, 4);
 });
 
 console.log('\n用量统计');
@@ -354,6 +509,101 @@ await test('导出页会拿到模型与选项，并打开新标签页', async ()
   assert.equal(saved.options.paper, 'A5');
   assert.equal(createTabCalls.length, 1);
   assert.match(createTabCalls[0].url, /export\.html$/);
+});
+
+console.log('\n这一批');
+
+await test('重新扫描发给页面的是整页重翻', async () => {
+  const ctx = loadBackground();
+  tabsQueryResult = [{ id: 3, url: 'https://news.example.com/a' }];
+  await ctx.handleCommand('rescan-page');
+  assert.equal(tabMessages.length, 1);
+  assert.equal(tabMessages[0].msg.type, 'dsbt:rescan');
+  assert.equal(tabMessages[0].opts.frameId, 0);
+});
+
+await test('Google 使用 sl=auto，空译文不算整批成功', async () => {
+  const ctx = loadBackground();
+  store['dsbt:settings'].engine = 'google';
+  fetchImpl = async (url) => {
+    const q = new URL(url).searchParams.get('q');
+    assert.match(String(url), /[?&]sl=auto(&|$)/);
+    if (String(q).includes('fail')) {
+      return { ok: true, status: 200, async json() { return [[['']]]; } };
+    }
+    return { ok: true, status: 200, async json() { return [[['你好']]]; } };
+  };
+  const res = await ctx.handleTranslate({ texts: ['Hello there.', 'please fail this line'], lang: 'zh' });
+  assert.equal(res.ok, false);
+  assert.equal(res.partial, true);
+  assert.equal(res.results[0], '你好');
+  assert.equal(res.results[1], '');
+  assert.equal(res.retryable, true);
+});
+
+await test('401 不重试', async () => {
+  const ctx = loadBackground();
+  let n = 0;
+  fetchImpl = async () => {
+    n += 1;
+    return { ok: false, status: 401, async text() { return 'unauthorized'; } };
+  };
+  const res = await ctx.handleTranslate({ texts: ['Hello'] });
+  assert.equal(res.ok, false);
+  assert.equal(res.retryable, false);
+  assert.equal(n, 1);
+});
+
+await test('网络错误会有限重试', async () => {
+  const ctx = loadBackground();
+  let n = 0;
+  fetchImpl = async () => {
+    n += 1;
+    if (n < 3) throw new Error('Failed to fetch');
+    return customResponse({ translations: ['你好'] });
+  };
+  const res = await ctx.handleTranslate({ texts: ['Hello'] });
+  assert.equal(res.ok, true);
+  assert.equal(res.results[0], '你好');
+  assert.equal(n, 3);
+});
+
+await test('用户改过的句子不再请求引擎', async () => {
+  const ctx = loadBackground();
+  store['dsbt:overrides'] = { 'zh\nHello there': { zh: '用户译文', url: 'https://ex.com/a' } };
+  fetchImpl = async () => {
+    throw new Error('should not fetch');
+  };
+  const res = await ctx.handleTranslate({ texts: ['Hello there'], lang: 'zh' });
+  assert.equal(res.ok, true);
+  assert.equal(res.results[0], '用户译文');
+  assert.equal(fetchCalls.length, 0);
+  assert.equal(store['dsbt:usage'], undefined);
+});
+
+await test('改价后今日和累计与模型行一致，记账时的金额不动', async () => {
+  const ctx = loadBackground();
+  fetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      return {
+        usage: { prompt_tokens: 1e6, completion_tokens: 0 },
+        choices: [{ message: { content: JSON.stringify({ translations: ['中文'] }) } }]
+      };
+    }
+  });
+  store['dsbt:settings'].pricing = { 'test-model': { in: 2, out: 8 } };
+  await ctx.handleTranslate({ texts: ['Hello'] });
+  const stored = store['dsbt:usage'].total.cost;
+  assert.ok(Math.abs(stored - 2) < 0.05, 'stored=' + stored);
+  store['dsbt:settings'].pricing = { 'test-model': { in: 10, out: 30 } };
+  const summary = await ctx.usageSummary();
+  const row = summary.models.find((item) => item.model === 'test-model');
+  assert.ok(Math.abs(row.cost - 10) < 0.05, 'row=' + row.cost);
+  assert.ok(Math.abs(summary.total.cost - row.cost) < 1e-9);
+  assert.ok(Math.abs(summary.today.cost - row.cost) < 1e-9);
+  assert.ok(Math.abs(store['dsbt:usage'].total.cost - stored) < 1e-9);
 });
 
 console.log('\n' + passed + ' tests passed');

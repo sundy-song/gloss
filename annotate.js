@@ -17,11 +17,14 @@
 
   const NOTES_KEY = 'dsbt:notes';
   const SETTINGS_KEY = 'dsbt:settings';
+  const SITES_KEY = 'dsbt:sites';
   const MAX_RECORDS_PER_PAGE = 500;
   const HOST_ID = 'dsbt-anno-host';
 
   const HIGHLIGHTS = { yellow: '#ffe9a3', green: '#cdf0d6', pink: '#ffd7de' };
-  const SKIP_SELECTOR = '[data-dsbt-block],[data-dsbt-inline],.dsbt-note-pin,#dsbt-hud-host,#dsbt-anno-host';
+  const UI_SKIP = '#dsbt-hud-host,#dsbt-anno-host,.dsbt-note-card,.dsbt-note-pin';
+  const TRANSLATION_SKIP = '[data-dsbt-block],[data-dsbt-inline],[data-dsbt-terms]';
+  const NOTES_META_KEY = 'dsbt:notesMeta';
 
   const state = {
     records: [],
@@ -39,33 +42,95 @@
   /* ------------------------------------------------------------------ */
 
   function pageKey() {
+    if (window.DSBTText && window.DSBTText.notePageKey) return window.DSBTText.notePageKey(location.href);
     const u = new URL(location.href);
-    return u.origin + u.pathname + u.search;
+    return u.origin + u.pathname + u.hash;
+  }
+
+  function siteKey() {
+    if (window.DSBTText && window.DSBTText.siteKeyFromLocation) return window.DSBTText.siteKeyFromLocation(location);
+    const host = String(location.hostname || '').toLowerCase();
+    if (host) return host;
+    if (location.protocol === 'file:') return 'file';
+    return '';
+  }
+
+  function siteRemembered(sites) {
+    const key = siteKey();
+    return !!(key && sites && sites[key] === true);
   }
 
   function newId() {
     return 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   }
 
+  function canonNoteMeta(meta) {
+    const src = meta && typeof meta === 'object' ? meta : {};
+    const next = {};
+    Object.keys(src).forEach((key) => {
+      let canon = key;
+      if (window.DSBTText && window.DSBTText.notePageKey) {
+        try {
+          canon = window.DSBTText.notePageKey(key);
+        } catch (e) {
+          canon = key;
+        }
+      }
+      const at = Number(src[key]) || 0;
+      if (!next[canon] || at > next[canon]) next[canon] = at;
+    });
+    return next;
+  }
+
   async function readStore() {
     const res = await chrome.storage.local.get(NOTES_KEY);
     const map = (res && res[NOTES_KEY]) || {};
-    return map && typeof map === 'object' ? map : {};
+    const raw = map && typeof map === 'object' ? map : {};
+    if (window.DSBTText && window.DSBTText.mergeNoteMap) {
+      const merged = window.DSBTText.mergeNoteMap(raw);
+      if (merged.changed) {
+        try {
+          await chrome.storage.local.set({ [NOTES_KEY]: merged.map });
+        } catch (e) {
+          /* 归并失败时先用内存里的结果 */
+        }
+      }
+      return merged.map;
+    }
+    return raw;
   }
 
   async function persist() {
     try {
       const map = await readStore();
       const key = pageKey();
+      const emptied = !state.records.length;
       if (state.records.length) map[key] = state.records.slice(-MAX_RECORDS_PER_PAGE);
       else delete map[key];
+      const metaRes = await chrome.storage.local.get(NOTES_META_KEY);
+      const meta = canonNoteMeta((metaRes && metaRes[NOTES_META_KEY]) || {});
+      if (state.records.length) meta[key] = Date.now();
+      else delete meta[key];
       const keys = Object.keys(map);
-      // 只保留最近 60 个页面的批注，避免无限增长
+      // 超过 60 页时丢掉最久没写过的，而不是对象里排在前面的常看页面。
       if (keys.length > 60) {
-        const drop = keys.slice(0, keys.length - 60);
-        drop.forEach((k) => delete map[k]);
+        const drop = keys
+          .slice()
+          .sort((a, b) => (Number(meta[a]) || 0) - (Number(meta[b]) || 0))
+          .slice(0, keys.length - 60);
+        drop.forEach((k) => {
+          delete map[k];
+          delete meta[k];
+        });
       }
-      await chrome.storage.local.set({ [NOTES_KEY]: map });
+      await chrome.storage.local.set({ [NOTES_KEY]: map, [NOTES_META_KEY]: meta });
+      if (emptied) {
+        try {
+          chrome.runtime.sendMessage({ type: 'dsbt:overrides:clear-page', url: location.href });
+        } catch (e) {
+          /* ignore */
+        }
+      }
     } catch (e) {
       /* 存储失败不影响阅读 */
     }
@@ -118,7 +183,7 @@
     return node;
   }
 
-  /** 收集元素内的文本节点（带累计偏移），跳过译文/工具栏/角标 */
+  /** 收集元素内的文本节点。锚在原文上时跳过嵌进去的译文；锚本身是译文时保留。 */
   function textNodesOf(root) {
     const out = [];
     let offset = 0;
@@ -130,7 +195,8 @@
           continue;
         }
         if (child.nodeType !== 1) continue;
-        if (child.matches && child.matches(SKIP_SELECTOR)) continue;
+        if (child.matches && child.matches(UI_SKIP)) continue;
+        if (child !== root && child.matches && child.matches(TRANSLATION_SKIP)) continue;
         if (child.tagName === 'SCRIPT' || child.tagName === 'STYLE') continue;
         walk(child);
       }
@@ -215,7 +281,7 @@
       acceptNode(node) {
         if (!node.nodeValue || node.nodeValue.indexOf(needle) === -1) return NodeFilter.FILTER_REJECT;
         const parent = node.parentElement;
-        if (parent && parent.closest(SKIP_SELECTOR)) return NodeFilter.FILTER_REJECT;
+        if (parent && parent.closest(UI_SKIP)) return NodeFilter.FILTER_REJECT;
         return NodeFilter.FILTER_ACCEPT;
       }
     });
@@ -330,8 +396,7 @@
     const container = range.commonAncestorContainer;
     const el = container.nodeType === 1 ? container : container.parentElement;
     if (!el) return null;
-    if (el.closest(SKIP_SELECTOR)) return null;
-    if (el.closest('#dsbt-hud-host')) return null;
+    if (el.closest(UI_SKIP)) return null;
     return { range, text, el };
   }
 
@@ -387,6 +452,21 @@
       '.note-box .row button:hover{filter:brightness(1.05)}',
       '.note-box .row button.ghost{background:rgba(255,255,255,.9);border:1px solid rgba(24,26,35,.12);color:#17181c;box-shadow:none}',
       '.note-box .row button.ghost:hover{background:#fff}',
+      '@media (prefers-color-scheme: dark) {',
+      '.bar{background:rgba(28,30,36,.92);color:#e8e9ee;border-color:rgba(255,255,255,.12);',
+      'box-shadow:0 16px 40px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.06)}',
+      'button{color:#d5d7de}',
+      'button:hover{background:rgba(255,255,255,.08);color:#fff}',
+      '.sep{background:rgba(255,255,255,.12)}',
+      '.dot{border-color:rgba(255,255,255,.16);box-shadow:inset 0 0 0 2px #1c1e24}',
+      '.dot[data-hl="yellow"]{background:#6b5420 !important}',
+      '.dot[data-hl="green"]{background:#1e5a38 !important}',
+      '.dot[data-hl="pink"]{background:#6b3140 !important}',
+      '.note-box{background:rgba(28,30,36,.96);color:#e8e9ee;border-color:rgba(255,255,255,.12)}',
+      '.note-box textarea{background:#17191f;color:#e8e9ee;border-color:rgba(255,255,255,.16)}',
+      '.note-box .row button{background:linear-gradient(180deg,#3a3d46,#2a2d34);color:#f2f3f7;border-color:rgba(255,255,255,.14)}',
+      '.note-box .row button.ghost{background:transparent;color:#e8e9ee;border-color:rgba(255,255,255,.16)}',
+      '}',
       '</style>',
       '<div class="bar" part="bar">',
       '<span class="dot" data-hl="yellow" title="黄色荧光笔" style="background:#ffe9a3"></span>',
@@ -557,11 +637,23 @@
 
   async function init() {
     try {
-      const res = await chrome.storage.local.get([NOTES_KEY, SETTINGS_KEY]);
-      const map = (res && res[NOTES_KEY]) || {};
-      state.records = Array.isArray(map[pageKey()]) ? map[pageKey()] : [];
+      const res = await chrome.storage.local.get([NOTES_KEY, SETTINGS_KEY, SITES_KEY]);
+      const raw = (res && res[NOTES_KEY]) || {};
+      let noteMap = raw;
+      if (window.DSBTText && window.DSBTText.mergeNoteMap) {
+        const merged = window.DSBTText.mergeNoteMap(raw);
+        noteMap = merged.map;
+        if (merged.changed) {
+          try {
+            await chrome.storage.local.set({ [NOTES_KEY]: merged.map });
+          } catch (e) {
+            /* 归并失败时仍按新键读取 */
+          }
+        }
+      }
+      state.records = Array.isArray(noteMap[pageKey()]) ? noteMap[pageKey()] : [];
       const settings = (res && res[SETTINGS_KEY]) || {};
-      state.enabled = settings.enabled === true;
+      state.enabled = siteRemembered(res && res[SITES_KEY]);
       const scale = Number(settings.zhScale);
       state.scale = Number.isFinite(scale) && scale >= 0.8 && scale <= 1.6 ? scale : 1;
       document.documentElement.style.setProperty('--dsbt-zh-scale', String(state.scale));
@@ -578,9 +670,8 @@
 
   try {
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== 'local' || !changes[SETTINGS_KEY]) return;
-      const next = changes[SETTINGS_KEY].newValue || {};
-      const on = next.enabled === true;
+      if (area !== 'local' || !changes[SITES_KEY]) return;
+      const on = siteRemembered(changes[SITES_KEY].newValue || {});
       if (on === state.enabled) return;
       state.enabled = on;
       if (on) {
@@ -603,6 +694,13 @@
         note: r.note || '',
         text: (r.anchor && r.anchor.text) || ''
       }));
+    },
+    anchorElement(id) {
+      const rec = state.records.find((r) => r.id === id);
+      if (!rec) return null;
+      const range = rangeFor(rec);
+      if (!range) return null;
+      return blockFor(range.startContainer);
     },
     count() {
       return state.records.length;

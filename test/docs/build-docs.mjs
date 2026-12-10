@@ -197,7 +197,10 @@ const translateStub = `
     setTimeout(function () { if (typeof cb === 'function') cb({ ok: true, results: results, engine: 'docs' }); }, 5);
   };
   window.chrome.storage.local.get = function (key, cb) {
-    var out = { 'dsbt:settings': { enabled: true, autoRun: true, mode: 'bilingual', lang: 'zh', learn: true, zhScale: 1 } };
+    var out = {
+      'dsbt:settings': { enabled: true, autoRun: true, mode: 'bilingual', lang: 'zh', learn: true, zhScale: 1 },
+      'dsbt:sites': { file: true }
+    };
     if (typeof cb === 'function') setTimeout(function () { cb(out); }, 0);
     return Promise.resolve(out);
   };
@@ -480,7 +483,7 @@ const settings = {
 
 const popupStub = `
   <script>
-    window.__storageReplies = function () { return { 'dsbt:settings': ${JSON.stringify(settings)} }; };
+    window.__storageReplies = function () { return { 'dsbt:settings': ${JSON.stringify(settings)}, 'dsbt:sites': { 'example.com': true, file: true } }; };
     window.__runtimeReplies = function (msg) {
       if (msg && msg.type === 'dsbt:usage:get') return ${JSON.stringify(usage)};
       if (msg && msg.type === 'dsbt:usage:reset') return ${JSON.stringify({ ...usage, today: { prompt: 0, completion: 0, requests: 0, cost: 0 }, total: { prompt: 0, completion: 0, requests: 0, cost: 0 }, models: [] })};

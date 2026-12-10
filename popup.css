@@ -372,6 +372,7 @@ button:active { transform: scale(0.985); }
 }
 
 .usage-list { margin-top: 10px; display: grid; }
+#vocabList { max-height: 180px; overflow: auto; }
 .usage-row {
   display: flex;
   align-items: baseline;

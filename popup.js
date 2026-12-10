@@ -4,6 +4,7 @@
 'use strict';
 
 const SETTINGS_KEY = 'dsbt:settings';
+const SITES_KEY = 'dsbt:sites';
 
 const LANG_VALUES = ['zh', 'zh-Hant', 'ja', 'ko', 'es', 'fr', 'de', 'ru'];
 const LANG_LABEL = {
@@ -23,6 +24,7 @@ const DEFAULTS = {
   mode: 'bilingual',
   lang: 'zh',
   learn: true,
+  shadow: false,
   engine: 'auto',
   apiBase: 'https://api.deepseek.com/v1',
   apiKey: '',
@@ -48,6 +50,8 @@ const el = {
   mode: document.querySelectorAll('input[name="mode"]'),
   lang: $('lang'),
   learn: $('learn'),
+  shadow: $('shadow'),
+  vocabList: $('vocabList'),
   engine: $('engine'),
   custom: $('custom'),
   apiBase: $('apiBase'),
@@ -81,6 +85,8 @@ const el = {
 let settings = Object.assign({}, DEFAULTS);
 let activeTab = null;
 let statusTimer = 0;
+let siteMap = {};
+let currentHost = '';
 
 /* ------------------------------------------------------------------ */
 /* 基础                                                                */
@@ -103,10 +109,14 @@ async function loadSettings() {
   renderSettings();
 }
 
+function siteOn() {
+  return !!(currentHost && siteMap[currentHost] === true);
+}
+
 function renderSettings() {
-  el.enabled.checked = settings.enabled === true;
   el.lang.value = LANG_VALUES.indexOf(settings.lang) >= 0 ? settings.lang : 'zh';
   el.learn.checked = settings.learn !== false;
+  if (el.shadow) el.shadow.checked = settings.shadow === true;
   el.engine.value = settings.engine || 'auto';
   el.apiBase.value = settings.apiBase || '';
   el.apiKey.value = settings.apiKey || '';
@@ -143,6 +153,26 @@ async function saveSettings(patch) {
   el.custom.classList.toggle('hidden', el.engine.value !== 'custom');
 }
 
+async function loadSites() {
+  const res = await chrome.storage.local.get(SITES_KEY);
+  const map = res && res[SITES_KEY];
+  siteMap = map && typeof map === 'object' ? map : {};
+  el.enabled.checked = siteOn();
+  el.enabled.disabled = !currentHost;
+}
+
+async function saveSite(host, on) {
+  if (!host) return;
+  siteMap = Object.assign({}, siteMap);
+  siteMap[host] = on === true;
+  await chrome.storage.local.set({ [SITES_KEY]: siteMap });
+  try {
+    chrome.runtime.sendMessage({ type: 'dsbt:badge', on: on === true, tabId: activeTab && activeTab.id });
+  } catch (e) {
+    /* 角标失败不影响开关 */
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* 页面通信                                                             */
 /* ------------------------------------------------------------------ */
@@ -164,7 +194,11 @@ async function ensureContentScript(tab) {
     await chrome.scripting.insertCSS({ target: { tabId: tab.id, allFrames }, files: ['content.css'] });
     await chrome.scripting.executeScript({
       target: { tabId: tab.id, allFrames },
-      files: ['lib/text.js', 'content.js']
+      files: ['lib/text.js', 'lib/terms.js', 'content.js']
+    });
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id, allFrames: false },
+      files: ['lib/text.js', 'annotate.js']
     });
   };
 
@@ -195,7 +229,7 @@ async function refreshStatus() {
     return;
   }
   try {
-    const res = await chrome.tabs.sendMessage(activeTab.id, { type: 'dsbt:status' });
+    const res = await chrome.tabs.sendMessage(activeTab.id, { type: 'dsbt:status' }, { frameId: 0 });
     if (!res || !res.ok) {
       setStatus('本页脚本未就绪，点击「翻译本页」即可启动', '');
       return;
@@ -203,7 +237,7 @@ async function refreshStatus() {
     const done = res.stats ? res.stats.done : 0;
     const langLabel = LANG_LABEL[res.lang] || LANG_LABEL.zh;
     if (res.error) setStatus('翻译失败：' + res.error, 'err');
-    else if (!settings.enabled) setStatus('默认关闭 · 打开右上角开关，或点「翻译本页」', '');
+    else if (!siteOn()) setStatus((currentHost || '这个网站') + ' 未开启 · 打开开关会记住，其他网站保持关闭', '');
     else if (res.pending > 0) setStatus('正在翻译… 已完成 ' + done + ' 处', '');
     else if (done > 0) setStatus('已插入 ' + done + ' 处' + langLabel + '译文', 'ok');
     else setStatus('暂未翻译；点击「翻译本页」开始', '');
@@ -217,11 +251,12 @@ async function refreshStatus() {
 /* ------------------------------------------------------------------ */
 
 el.enabled.addEventListener('change', async () => {
-  await saveSettings({ enabled: el.enabled.checked });
-  const tab = await findActiveTab();
-  if (tab && tab.id != null) {
-    chrome.tabs.sendMessage(tab.id, { type: 'dsbt:status' }).catch(() => {});
+  if (!currentHost) {
+    el.enabled.checked = false;
+    setStatus('请切换到普通网页后使用', 'err');
+    return;
   }
+  await saveSite(currentHost, el.enabled.checked);
   setTimeout(refreshStatus, 200);
 });
 
@@ -234,6 +269,52 @@ el.mode.forEach((input) => {
 
 el.lang.addEventListener('change', () => saveSettings({ lang: el.lang.value }));
 el.learn.addEventListener('change', () => saveSettings({ learn: el.learn.checked }));
+el.shadow.addEventListener('change', () => saveSettings({ shadow: el.shadow.checked }));
+
+async function renderVocab() {
+  if (!el.vocabList) return;
+  const res = await chrome.storage.local.get('dsbt:vocab');
+  const items = Array.isArray(res && res['dsbt:vocab']) ? res['dsbt:vocab'] : [];
+  el.vocabList.textContent = '';
+  if (!items.length) {
+    const empty = document.createElement('p');
+    empty.className = 'empty';
+    empty.textContent = '还没有生词。点页面上的词卡即可保存。';
+    el.vocabList.appendChild(empty);
+    return;
+  }
+  items.forEach((item) => {
+    const row = document.createElement('div');
+    row.className = 'usage-row';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = item.word || '';
+    const num = document.createElement('span');
+    num.className = 'num';
+    num.textContent = item.zh || '';
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = '删除';
+    del.title = '从生词本移除';
+    del.style.cssText = 'border:0;background:transparent;color:#8b8d95;cursor:pointer;font:inherit;font-size:12px;padding:0 0 0 8px';
+    del.addEventListener('click', () => removeVocab(item.word));
+    row.title = item.url || '';
+    row.appendChild(name);
+    row.appendChild(num);
+    row.appendChild(del);
+    el.vocabList.appendChild(row);
+  });
+}
+
+async function removeVocab(word) {
+  const key = String(word || '').trim().toLowerCase();
+  if (!key) return;
+  const res = await chrome.storage.local.get('dsbt:vocab');
+  const items = Array.isArray(res && res['dsbt:vocab']) ? res['dsbt:vocab'] : [];
+  const next = items.filter((item) => String((item && item.word) || '').trim().toLowerCase() !== key);
+  await chrome.storage.local.set({ 'dsbt:vocab': next });
+  renderVocab();
+}
 el.engine.addEventListener('change', () => saveSettings({ engine: el.engine.value }));
 
 let apiTimer = 0;
@@ -254,8 +335,14 @@ el.scan.addEventListener('click', async () => {
     setStatus('没有可用的标签页', 'err');
     return;
   }
-  if (!settings.enabled) {
-    await saveSettings({ enabled: true });
+  activeTab = tab;
+  if (window.DSBTText) currentHost = window.DSBTText.hostFromUrl(tab.url || '');
+  if (!currentHost) {
+    setStatus('请切换到普通网页后使用', 'err');
+    return;
+  }
+  if (!siteOn()) {
+    await saveSite(currentHost, true);
     el.enabled.checked = true;
     await new Promise((r) => setTimeout(r, 150));
   }
@@ -265,7 +352,7 @@ el.scan.addEventListener('click', async () => {
     return;
   }
   try {
-    const res = await chrome.tabs.sendMessage(tab.id, { type: 'dsbt:scan' });
+    const res = await chrome.tabs.sendMessage(tab.id, { type: 'dsbt:scan', remembered: true }, { frameId: 0 });
     if (res && res.ok === false) setStatus(res.error || '翻译失败', 'err');
     else setStatus('已开始翻译本页…', '');
   } catch (e) {
@@ -406,7 +493,7 @@ el.exportOpen.addEventListener('click', async () => {
     }
     let model = null;
     try {
-      const res = await chrome.tabs.sendMessage(tab.id, { type: 'dsbt:export' });
+      const res = await chrome.tabs.sendMessage(tab.id, { type: 'dsbt:export' }, { frameId: 0 });
       if (res && res.ok) model = res.model;
     } catch (e) {
       model = null;
@@ -535,6 +622,22 @@ el.usageReset.addEventListener('click', async () => {
   el.version.textContent = 'v' + chrome.runtime.getManifest().version;
   await loadSettings();
   activeTab = await findActiveTab();
+  currentHost = window.DSBTText && activeTab ? window.DSBTText.hostFromUrl(activeTab.url || '') : '';
+  await loadSites();
+  try {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local') return;
+      if (changes[SITES_KEY]) {
+        const map = changes[SITES_KEY].newValue;
+        siteMap = map && typeof map === 'object' ? map : {};
+        el.enabled.checked = siteOn();
+      }
+      if (changes['dsbt:vocab']) renderVocab();
+    });
+    renderVocab();
+  } catch (e) {
+    /* ignore */
+  }
   await refreshStatus();
   statusTimer = setInterval(refreshStatus, 1500);
   window.addEventListener('unload', () => clearInterval(statusTimer));

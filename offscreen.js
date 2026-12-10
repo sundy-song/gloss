@@ -6,9 +6,34 @@
 
 const sessions = new Map();
 let chain = Promise.resolve();
+let languageDetector = null;
 
 function candidateTargets(lang) {
-  return lang === 'zh-Hant' ? ['zh-Hant', 'zh-TW'] : ['zh', 'zh-Hans'];
+  const table = {
+    zh: ['zh', 'zh-Hans'],
+    'zh-Hant': ['zh-Hant', 'zh-TW'],
+    ja: ['ja'],
+    ko: ['ko'],
+    es: ['es'],
+    fr: ['fr'],
+    de: ['de'],
+    ru: ['ru']
+  };
+  return table[lang] ? table[lang].slice() : [lang || 'zh'];
+}
+
+async function detectSource(sample) {
+  try {
+    if (typeof LanguageDetector === 'undefined' || !sample) return 'en';
+    if (!languageDetector) languageDetector = await LanguageDetector.create();
+    const results = await languageDetector.detect(String(sample).slice(0, 400));
+    const hit = results && results[0];
+    const code = hit && (hit.detectedLanguage || hit.language);
+    if (!code || code === 'und') return 'en';
+    return String(code).split('-')[0].toLowerCase() || 'en';
+  } catch (e) {
+    return 'en';
+  }
 }
 
 function supported() {
@@ -31,18 +56,20 @@ async function availabilityFor(lang) {
   return result;
 }
 
-async function createSession(lang) {
-  if (sessions.has(lang)) return sessions.get(lang);
+async function createSession(lang, source) {
+  const src = source || 'en';
+  const key = src + '|' + lang;
+  if (sessions.has(key)) return sessions.get(key);
   if (!supported()) throw new Error('当前 Chrome 不支持内置翻译（需要 Chrome 138 及以上）');
 
   let lastError = null;
   for (const target of candidateTargets(lang)) {
     try {
-      const value = await Translator.availability({ sourceLanguage: 'en', targetLanguage: target });
+      const value = await Translator.availability({ sourceLanguage: src, targetLanguage: target });
       if (value === 'unavailable') continue;
 
       const translator = await Translator.create({
-        sourceLanguage: 'en',
+        sourceLanguage: src,
         targetLanguage: target,
         monitor(m) {
           m.addEventListener('downloadprogress', (event) => {
@@ -54,7 +81,7 @@ async function createSession(lang) {
           });
         }
       });
-      sessions.set(lang, translator);
+      sessions.set(key, translator);
       return translator;
     } catch (e) {
       lastError = e;
@@ -64,7 +91,20 @@ async function createSession(lang) {
 }
 
 async function translateTexts(texts, lang) {
-  const translator = await createSession(lang);
+  const sample = (texts || []).filter(Boolean).slice(0, 3).join(' ').slice(0, 400);
+  let source = 'en';
+  try {
+    source = (await detectSource(sample)) || 'en';
+  } catch (e) {
+    source = 'en';
+  }
+  let translator;
+  try {
+    translator = await createSession(lang, source);
+  } catch (e) {
+    if (source === 'en') throw e;
+    translator = await createSession(lang, 'en');
+  }
   const results = [];
   for (const text of texts) {
     const value = String(text || '').trim();
@@ -73,7 +113,8 @@ async function translateTexts(texts, lang) {
       continue;
     }
     try {
-      results.push(await translator.translate(value));
+      const translated = await translator.translate(value);
+      results.push(String(translated || '').trim());
     } catch (e) {
       results.push('');
     }
