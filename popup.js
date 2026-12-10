@@ -283,7 +283,7 @@ async function renderVocab() {
     el.vocabList.appendChild(empty);
     return;
   }
-  items.slice(0, 12).forEach((item) => {
+  items.forEach((item) => {
     const row = document.createElement('div');
     row.className = 'usage-row';
     const name = document.createElement('span');
@@ -292,11 +292,28 @@ async function renderVocab() {
     const num = document.createElement('span');
     num.className = 'num';
     num.textContent = item.zh || '';
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = '删除';
+    del.title = '从生词本移除';
+    del.style.cssText = 'border:0;background:transparent;color:#8b8d95;cursor:pointer;font:inherit;font-size:12px;padding:0 0 0 8px';
+    del.addEventListener('click', () => removeVocab(item.word));
     row.title = item.url || '';
     row.appendChild(name);
     row.appendChild(num);
+    row.appendChild(del);
     el.vocabList.appendChild(row);
   });
+}
+
+async function removeVocab(word) {
+  const key = String(word || '').trim().toLowerCase();
+  if (!key) return;
+  const res = await chrome.storage.local.get('dsbt:vocab');
+  const items = Array.isArray(res && res['dsbt:vocab']) ? res['dsbt:vocab'] : [];
+  const next = items.filter((item) => String((item && item.word) || '').trim().toLowerCase() !== key);
+  await chrome.storage.local.set({ 'dsbt:vocab': next });
+  renderVocab();
 }
 el.engine.addEventListener('change', () => saveSettings({ engine: el.engine.value }));
 

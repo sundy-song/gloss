@@ -525,7 +525,14 @@
       job.zhNode = insertBlock(job, text);
     }
     appliedOwners.add(job.owner);
-    state.pairs.push({ n: state.pairs.length + 1, en: job.text, zh: text, kind: job.kind });
+    state.pairs.push({
+      n: state.pairs.length + 1,
+      en: job.text,
+      zh: text,
+      kind: job.kind,
+      owner: job.owner,
+      zhNode: job.zhNode || null
+    });
     state.stats.done += 1;
     return true;
   }
@@ -548,6 +555,21 @@
   function removeTermBoxes() {
     queryAllDeep('[data-dsbt-terms]').forEach((el) => el.remove());
     ownerTerms.clear();
+  }
+
+  function resetTermPick() {
+    termQueue.length = 0;
+    termSeen.clear();
+    termBudget = 12;
+    ownerTerms.clear();
+  }
+
+  function backfillTerms() {
+    if (!learnEnabled()) return;
+    state.pairs.forEach((pair) => {
+      if (!pair || !pair.zhNode || !pair.zhNode.isConnected) return;
+      queueTerms({ text: pair.en, owner: pair.owner, zhNode: pair.zhNode });
+    });
   }
 
   function rememberTerm(owner, text, zh) {
@@ -657,10 +679,14 @@
     generation += 1;
     queryAllDeep('[data-dsbt-block],[data-dsbt-inline],[data-dsbt-terms]').forEach((el) => el.remove());
     queryAllDeep('[data-dsbt-hide-src]').forEach((el) => el.removeAttribute('data-dsbt-hide-src'));
+    queryAllDeep('[data-dsbt-hit]').forEach((el) => el.removeAttribute('data-dsbt-hit'));
     for (const owner of appliedOwners) {
       try {
         restoreOwnText(owner);
-        if (owner && owner.removeAttribute) owner.removeAttribute('data-dsbt-hide-src');
+        if (owner && owner.removeAttribute) {
+          owner.removeAttribute('data-dsbt-hide-src');
+          owner.removeAttribute('data-dsbt-hit');
+        }
       } catch (e) {
         /* 元素可能已卸载 */
       }
@@ -919,6 +945,12 @@
       'box-shadow:0 1px 2px rgba(16,20,40,.08)}',
       '.btn:hover,.more:hover{filter:brightness(1.05)}',
       '.btn[hidden],.more[hidden]{display:none}',
+      '@media (prefers-color-scheme: dark) {',
+      '.pill{background:rgba(28,30,36,.9);color:#e8e9ee;border-color:rgba(255,255,255,.12);',
+      'box-shadow:0 14px 40px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.06)}',
+      '.pill.err{background:rgba(58,28,26,.95);border-color:rgba(255,138,128,.4);color:#ffb4ab}',
+      '.btn,.more{background:linear-gradient(180deg,#3a3d46,#2a2d34);color:#f2f3f7;border-color:rgba(255,255,255,.14)}',
+      '}',
       '</style>',
       '<div class="pill"><span class="txt"></span><button class="more" hidden>继续翻完整页</button><button class="btn" hidden></button></div>'
     ].join('');
@@ -1007,15 +1039,19 @@
       parts.pill.classList.add('err');
       parts.txt.textContent = '双语翻译失败：' + state.lastError + (failedNote ? ' · ' + failedNote : '');
       parts.pill.classList.add('show');
-      scheduleHudHide(8000);
+      if (state.stats.failed > 0) clearTimeout(hudHideTimer);
+      else scheduleHudHide(8000);
       return;
     }
 
     if (state.running || queue.length) {
       const pending = queue.length + inflightOwners.size;
+      const done = state.stats.done;
+      const total = done + pending;
+      const where = state.fullPage ? '正在翻完整页… ' : '正在翻译视口附近… ';
       parts.pill.classList.remove('err');
       parts.txt.textContent =
-        '双语翻译中… 已完成 ' + state.stats.done + (pending ? ' · 待处理 ' + pending : '') + (failedNote ? ' · ' + failedNote : '');
+        where + '已完成 ' + done + (total ? ' / ' + total : '') + (failedNote ? ' · ' + failedNote : '');
       parts.pill.classList.add('show');
       return;
     }
@@ -1024,7 +1060,7 @@
       parts.pill.classList.add('err');
       parts.txt.textContent = failedNote;
       parts.pill.classList.add('show');
-      scheduleHudHide(8000);
+      clearTimeout(hudHideTimer);
       return;
     }
 
@@ -1114,7 +1150,11 @@
       String(Number.isFinite(scale) && scale >= 0.8 && scale <= 1.6 ? scale : 1)
     );
 
-    if (!settings.learn) removeTermBoxes();
+    const learnTurnedOn = !initial && prev.learn === false && settings.learn !== false;
+    if (!settings.learn) {
+      removeTermBoxes();
+      resetTermPick();
+    }
 
     const engineChanged = prev.engine !== settings.engine || prev.lang !== settings.lang ||
       prev.mode !== settings.mode || prev.apiBase !== settings.apiBase || prev.apiKey !== settings.apiKey ||
@@ -1127,7 +1167,9 @@
       clearAll();
       state.enabled = true;
       scheduleScan(120);
+      return;
     }
+    if (learnTurnedOn) backfillTerms();
   }
 
   function reportBadge() {
@@ -1213,25 +1255,43 @@
     };
   }
 
+  function pairForElement(el) {
+    let node = el;
+    const seen = new Set();
+    while (node && !seen.has(node)) {
+      seen.add(node);
+      if (node.nodeType === 1) {
+        if (node.hasAttribute && node.hasAttribute('data-dsbt-n')) {
+          const n = Number(node.getAttribute('data-dsbt-n'));
+          const hit = state.pairs.find((p) => p.n === n);
+          if (hit) return hit;
+        }
+        const owned = state.pairs.find((p) => p.owner === node);
+        if (owned) return owned;
+      }
+      node = node.parentElement;
+    }
+    return null;
+  }
+
   /** 导出用的文档模型（导出页据此生成预览 / HTML / PDF） */
   function buildExportModel() {
     const notes = window.__dsbtAnnotate ? window.__dsbtAnnotate.list() : [];
+    const items = state.pairs.map((p) => ({ en: p.en, zh: p.zh, note: '' }));
+    const byPair = new Map();
+    state.pairs.forEach((p, index) => byPair.set(p, items[index]));
     const noteItems = [];
-    const used = new Set();
-    const items = state.pairs.map((p) => {
-      let note = '';
-      for (const n of notes) {
-        if (!n.note || used.has(n.id)) continue;
-        if (n.text && (p.en.indexOf(n.text) >= 0 || p.zh.indexOf(n.text) >= 0)) {
-          note = n.note;
-          used.add(n.id);
-          break;
-        }
-      }
-      return { en: p.en, zh: p.zh, note };
-    });
     notes.forEach((n) => {
-      if (!used.has(n.id) && (n.note || n.text)) noteItems.push({ text: n.text, note: n.note || '' });
+      const el = window.__dsbtAnnotate && window.__dsbtAnnotate.anchorElement
+        ? window.__dsbtAnnotate.anchorElement(n.id)
+        : null;
+      const item = byPair.get(pairForElement(el));
+      if (item && n.note) {
+        item.note = item.note ? item.note + '\n' + n.note : n.note;
+        return;
+      }
+      if (item) return;
+      if (n.note || n.text) noteItems.push({ text: n.text, note: n.note || '' });
     });
     return {
       title: document.title || location.hostname,
@@ -1335,23 +1395,42 @@
   /* ------------------------------------------------------------------ */
 
   let moTimer = 0;
+  const pendingRoots = new Set();
   const observer = new MutationObserver((mutations) => {
     if (!state.enabled) return;
-    let worth = false;
     for (const m of mutations) {
       if (m.type !== 'childList' || !m.addedNodes.length) continue;
       for (const node of m.addedNodes) {
-        if (node.nodeType !== 1) continue;
-        if (node.id === 'dsbt-hud-host') continue;
-        if (node.hasAttribute && (node.hasAttribute('data-dsbt-block') || node.hasAttribute('data-dsbt-inline'))) continue;
-        worth = true;
-        break;
+        const el = node.nodeType === 1 ? node : node.parentElement;
+        if (!el || el.nodeType !== 1) continue;
+        if (el.id === 'dsbt-hud-host' || el.id === 'dsbt-anno-host') continue;
+        if (
+          el.hasAttribute &&
+          (el.hasAttribute('data-dsbt-block') ||
+            el.hasAttribute('data-dsbt-inline') ||
+            el.hasAttribute('data-dsbt-terms') ||
+            el.hasAttribute('data-dsbt-note-card'))
+        ) {
+          continue;
+        }
+        pendingRoots.add(el);
       }
-      if (worth) break;
     }
-    if (!worth) return;
+    if (!pendingRoots.size) return;
     clearTimeout(moTimer);
-    moTimer = setTimeout(() => enqueueScan(document.body), 700);
+    moTimer = setTimeout(() => {
+      const roots = Array.from(pendingRoots).filter((node) => {
+        if (!node.isConnected) return false;
+        let parent = node.parentElement;
+        while (parent) {
+          if (pendingRoots.has(parent)) return false;
+          parent = parent.parentElement;
+        }
+        return true;
+      });
+      pendingRoots.clear();
+      roots.forEach((node) => enqueueScan(node));
+    }, 700);
   });
 
   try {

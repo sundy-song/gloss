@@ -93,7 +93,7 @@ function printDoc() {
 }
 
 async function copyMarkdown() {
-  const md = Report.buildMarkdown(model);
+  const md = Report.buildMarkdown(model, currentOptions());
   try {
     await navigator.clipboard.writeText(md);
     setMessage('Markdown 已复制到剪贴板', false);

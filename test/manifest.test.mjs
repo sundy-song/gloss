@@ -161,7 +161,7 @@ test('批注不再改动页面节点（CSS Custom Highlight API）', () => {
 });
 
 test('学词层：术语提取与词卡样式', () => {
-  assert.ok(fs.existsSync(path.join(ROOT, 'lib/terms.js')), '缺少 lib/terms.js');
+  assert.ok(fs.existsSync(path.join(root, 'lib/terms.js')), '缺少 lib/terms.js');
   const cs = JSON.parse(read('manifest.json').toString('utf8')).content_scripts[0].js;
   assert.ok(cs.indexOf('lib/terms.js') === cs.indexOf('content.js') - 1, 'terms.js 必须在 content.js 之前加载');
   const js = read('content.js').toString('utf8');

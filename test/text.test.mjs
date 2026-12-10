@@ -175,6 +175,17 @@ test('有空译文时不把整段当成完成', () => {
   assert.equal(T.joinTranslations(['Hola', 'mundo'], 'es'), 'Hola mundo');
 });
 
+test('占位符被改掉时仍留下原文专名', () => {
+  const slots = [
+    { token: '{{0}}', text: 'Claude' },
+    { token: '{{1}}', text: 'OpenAI' }
+  ];
+  assert.equal(T.restoreProperNouns('团队发布了【0】，随后是【1】。', slots), '团队发布了Claude，随后是OpenAI。');
+  const dropped = T.restoreProperNouns('团队发布了模型。', slots);
+  assert.ok(dropped.includes('Claude'), dropped);
+  assert.ok(dropped.includes('OpenAI'), dropped);
+});
+
 test('笔记键丢掉查询串并保留 hash，旧查询键归并一次', () => {
   assert.equal(T.notePageKey('https://ex.com/a?utm=1#s'), 'https://ex.com/a#s');
   assert.equal(T.notePageKey('https://ex.com/a?utm=1'), 'https://ex.com/a');

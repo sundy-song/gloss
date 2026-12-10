@@ -138,6 +138,24 @@ dd > .dsbt-zh {
   text-underline-offset: 2px;
 }
 
+@media (prefers-color-scheme: dark) {
+  ::highlight(dsbt-hl-yellow) {
+    background-color: #6b5420;
+    color: #fff6dc;
+  }
+  ::highlight(dsbt-hl-green) {
+    background-color: #1e5a38;
+    color: #e7ffef;
+  }
+  ::highlight(dsbt-hl-pink) {
+    background-color: #6b3140;
+    color: #ffe8ee;
+  }
+  ::highlight(dsbt-ul) {
+    text-decoration-color: rgba(232, 234, 240, 0.72);
+  }
+}
+
 /* 笔记：贴在对应段落下面的一张玻璃卡片 */
 .dsbt-note-card {
   display: flex !important;

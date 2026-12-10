@@ -48,7 +48,8 @@ test('中文按 1 字 1 token 估算', () => {
 });
 
 test('中英混排累加', () => {
-  assert.equal(P.estimateTokens('你好abcd'), 5);
+  // 说明是「中文 1 字 1 token，其余 4 字符 1 token」：你好 = 2，abcd = 1，合计 3。
+  assert.equal(P.estimateTokens('你好abcd'), 3);
 });
 
 test('估算值随文本长度单调增长', () => {
