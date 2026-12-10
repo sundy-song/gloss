@@ -40,8 +40,9 @@
   /* ------------------------------------------------------------------ */
 
   function pageKey() {
+    if (window.DSBTText && window.DSBTText.notePageKey) return window.DSBTText.notePageKey(location.href);
     const u = new URL(location.href);
-    return u.origin + u.pathname + u.search;
+    return u.origin + u.pathname + u.hash;
   }
 
   function siteKey() {
@@ -64,13 +65,26 @@
   async function readStore() {
     const res = await chrome.storage.local.get(NOTES_KEY);
     const map = (res && res[NOTES_KEY]) || {};
-    return map && typeof map === 'object' ? map : {};
+    const raw = map && typeof map === 'object' ? map : {};
+    if (window.DSBTText && window.DSBTText.mergeNoteMap) {
+      const merged = window.DSBTText.mergeNoteMap(raw);
+      if (merged.changed) {
+        try {
+          await chrome.storage.local.set({ [NOTES_KEY]: merged.map });
+        } catch (e) {
+          /* 归并失败时先用内存里的结果 */
+        }
+      }
+      return merged.map;
+    }
+    return raw;
   }
 
   async function persist() {
     try {
       const map = await readStore();
       const key = pageKey();
+      const emptied = !state.records.length;
       if (state.records.length) map[key] = state.records.slice(-MAX_RECORDS_PER_PAGE);
       else delete map[key];
       const keys = Object.keys(map);
@@ -80,6 +94,13 @@
         drop.forEach((k) => delete map[k]);
       }
       await chrome.storage.local.set({ [NOTES_KEY]: map });
+      if (emptied) {
+        try {
+          chrome.runtime.sendMessage({ type: 'dsbt:overrides:clear-page', url: location.href });
+        } catch (e) {
+          /* ignore */
+        }
+      }
     } catch (e) {
       /* 存储失败不影响阅读 */
     }
@@ -572,8 +593,20 @@
   async function init() {
     try {
       const res = await chrome.storage.local.get([NOTES_KEY, SETTINGS_KEY, SITES_KEY]);
-      const map = (res && res[NOTES_KEY]) || {};
-      state.records = Array.isArray(map[pageKey()]) ? map[pageKey()] : [];
+      const raw = (res && res[NOTES_KEY]) || {};
+      let noteMap = raw;
+      if (window.DSBTText && window.DSBTText.mergeNoteMap) {
+        const merged = window.DSBTText.mergeNoteMap(raw);
+        noteMap = merged.map;
+        if (merged.changed) {
+          try {
+            await chrome.storage.local.set({ [NOTES_KEY]: merged.map });
+          } catch (e) {
+            /* 归并失败时仍按新键读取 */
+          }
+        }
+      }
+      state.records = Array.isArray(noteMap[pageKey()]) ? noteMap[pageKey()] : [];
       const settings = (res && res[SETTINGS_KEY]) || {};
       state.enabled = siteRemembered(res && res[SITES_KEY]);
       const scale = Number(settings.zhScale);

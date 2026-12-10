@@ -205,6 +205,16 @@ test('页面在读到网站记忆前保持关闭，并按范围收集', () => {
   const bg = read('background.js').toString('utf8');
   assert.match(bg, /dsbt:sites/);
   assert.match(bg, /自动模式永远不走自定义 API/);
+  assert.match(content, /builtinTargets/);
+  assert.doesNotMatch(content, /text\.slice\(0,\s*MAX_TEXT_PER_JOB\)/);
+  assert.match(content, /dsbt:rescan/);
+  assert.match(content, /继续翻完整页/);
+  assert.match(content, /data-dsbt-hide-src/);
+  assert.match(read('popup.js').toString('utf8'), /lib\/terms\.js/);
+  assert.match(read('popup.js').toString('utf8'), /annotate\.js/);
+  assert.match(read('offscreen.js').toString('utf8'), /ja:\s*\['ja'\]/);
+  assert.match(bg, /sl=auto/);
+  assert.match(read('popup.html').toString('utf8'), /深入组件内部/);
 });
 
 console.log('\n' + passed + ' tests passed');

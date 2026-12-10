@@ -252,11 +252,13 @@ await test('接口返回被代码块包裹的 JSON 也能解析', async () => {
   same(res.results, ['译:Wrapped']);
 });
 
-await test('接口少返回条目时用空串补齐而不报错', async () => {
+await test('接口少返回条目时保留已有译文，空的不算成功', async () => {
   const ctx = loadBackground();
   fetchImpl = async () => customResponse({ translations: ['只有一个'] });
   const res = await ctx.handleTranslate({ texts: ['A', 'B'] });
-  assert.equal(res.ok, true);
+  assert.equal(res.ok, false);
+  assert.equal(res.partial, true);
+  assert.equal(res.retryable, true);
   assert.equal(res.results[0], '只有一个');
   assert.equal(res.results[1], '');
 });
@@ -507,6 +509,101 @@ await test('导出页会拿到模型与选项，并打开新标签页', async ()
   assert.equal(saved.options.paper, 'A5');
   assert.equal(createTabCalls.length, 1);
   assert.match(createTabCalls[0].url, /export\.html$/);
+});
+
+console.log('\n这一批');
+
+await test('重新扫描发给页面的是整页重翻', async () => {
+  const ctx = loadBackground();
+  tabsQueryResult = [{ id: 3, url: 'https://news.example.com/a' }];
+  await ctx.handleCommand('rescan-page');
+  assert.equal(tabMessages.length, 1);
+  assert.equal(tabMessages[0].msg.type, 'dsbt:rescan');
+  assert.equal(tabMessages[0].opts.frameId, 0);
+});
+
+await test('Google 使用 sl=auto，空译文不算整批成功', async () => {
+  const ctx = loadBackground();
+  store['dsbt:settings'].engine = 'google';
+  fetchImpl = async (url) => {
+    const q = new URL(url).searchParams.get('q');
+    assert.match(String(url), /[?&]sl=auto(&|$)/);
+    if (String(q).includes('fail')) {
+      return { ok: true, status: 200, async json() { return [[['']]]; } };
+    }
+    return { ok: true, status: 200, async json() { return [[['你好']]]; } };
+  };
+  const res = await ctx.handleTranslate({ texts: ['Hello there.', 'please fail this line'], lang: 'zh' });
+  assert.equal(res.ok, false);
+  assert.equal(res.partial, true);
+  assert.equal(res.results[0], '你好');
+  assert.equal(res.results[1], '');
+  assert.equal(res.retryable, true);
+});
+
+await test('401 不重试', async () => {
+  const ctx = loadBackground();
+  let n = 0;
+  fetchImpl = async () => {
+    n += 1;
+    return { ok: false, status: 401, async text() { return 'unauthorized'; } };
+  };
+  const res = await ctx.handleTranslate({ texts: ['Hello'] });
+  assert.equal(res.ok, false);
+  assert.equal(res.retryable, false);
+  assert.equal(n, 1);
+});
+
+await test('网络错误会有限重试', async () => {
+  const ctx = loadBackground();
+  let n = 0;
+  fetchImpl = async () => {
+    n += 1;
+    if (n < 3) throw new Error('Failed to fetch');
+    return customResponse({ translations: ['你好'] });
+  };
+  const res = await ctx.handleTranslate({ texts: ['Hello'] });
+  assert.equal(res.ok, true);
+  assert.equal(res.results[0], '你好');
+  assert.equal(n, 3);
+});
+
+await test('用户改过的句子不再请求引擎', async () => {
+  const ctx = loadBackground();
+  store['dsbt:overrides'] = { 'zh\nHello there': { zh: '用户译文', url: 'https://ex.com/a' } };
+  fetchImpl = async () => {
+    throw new Error('should not fetch');
+  };
+  const res = await ctx.handleTranslate({ texts: ['Hello there'], lang: 'zh' });
+  assert.equal(res.ok, true);
+  assert.equal(res.results[0], '用户译文');
+  assert.equal(fetchCalls.length, 0);
+  assert.equal(store['dsbt:usage'], undefined);
+});
+
+await test('改价后今日和累计与模型行一致，记账时的金额不动', async () => {
+  const ctx = loadBackground();
+  fetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      return {
+        usage: { prompt_tokens: 1e6, completion_tokens: 0 },
+        choices: [{ message: { content: JSON.stringify({ translations: ['中文'] }) } }]
+      };
+    }
+  });
+  store['dsbt:settings'].pricing = { 'test-model': { in: 2, out: 8 } };
+  await ctx.handleTranslate({ texts: ['Hello'] });
+  const stored = store['dsbt:usage'].total.cost;
+  assert.ok(Math.abs(stored - 2) < 0.05, 'stored=' + stored);
+  store['dsbt:settings'].pricing = { 'test-model': { in: 10, out: 30 } };
+  const summary = await ctx.usageSummary();
+  const row = summary.models.find((item) => item.model === 'test-model');
+  assert.ok(Math.abs(row.cost - 10) < 0.05, 'row=' + row.cost);
+  assert.ok(Math.abs(summary.total.cost - row.cost) < 1e-9);
+  assert.ok(Math.abs(summary.today.cost - row.cost) < 1e-9);
+  assert.ok(Math.abs(store['dsbt:usage'].total.cost - stored) < 1e-9);
 });
 
 console.log('\n' + passed + ' tests passed');

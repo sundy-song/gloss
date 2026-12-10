@@ -149,4 +149,42 @@ test('句首的产品名也保留，普通句首词仍交给翻译', () => {
   assert.deepEqual(T.findProperNouns('Hello there, save your changes.'), []);
 });
 
+console.log('builtinTargets / 长段落 / 笔记键');
+test('内置模型按目标语言取标签，日语不是中文', () => {
+  assert.deepEqual(T.builtinTargets('ja'), ['ja']);
+  assert.deepEqual(T.builtinTargets('ko'), ['ko']);
+  assert.deepEqual(T.builtinTargets('es'), ['es']);
+  assert.deepEqual(T.builtinTargets('zh-TW'), ['zh-Hant', 'zh-TW']);
+  assert.deepEqual(T.builtinTargets('zh'), ['zh', 'zh-Hans']);
+});
+
+test('长段落切块后仍保留结尾，不截成 2400', () => {
+  const sentence = 'This is a sentence about reading. ';
+  const text = sentence.repeat(80).trim();
+  assert.ok(text.length > 2400);
+  const prepared = T.prepareJobText(text);
+  assert.equal(prepared.text, T.normalize(text));
+  assert.ok(prepared.parts.length > 1);
+  assert.ok(prepared.parts[prepared.parts.length - 1].endsWith('reading.'));
+  assert.equal(prepared.parts.join(' '), prepared.text);
+});
+
+test('有空译文时不把整段当成完成', () => {
+  assert.equal(T.joinTranslations(['你好', ''], 'zh'), '');
+  assert.equal(T.joinTranslations(['你好', '世界'], 'zh'), '你好世界');
+  assert.equal(T.joinTranslations(['Hola', 'mundo'], 'es'), 'Hola mundo');
+});
+
+test('笔记键丢掉查询串并保留 hash，旧查询键归并一次', () => {
+  assert.equal(T.notePageKey('https://ex.com/a?utm=1#s'), 'https://ex.com/a#s');
+  assert.equal(T.notePageKey('https://ex.com/a?utm=1'), 'https://ex.com/a');
+  const merged = T.mergeNoteMap({
+    'https://ex.com/a?utm=1': [{ id: '1', note: '甲' }],
+    'https://ex.com/a?utm=2': [{ id: '2', note: '乙' }, { id: '1', note: '重复' }]
+  });
+  assert.equal(merged.changed, true);
+  assert.deepEqual(Object.keys(merged.map), ['https://ex.com/a']);
+  assert.deepEqual(merged.map['https://ex.com/a'].map((rec) => rec.id), ['1', '2']);
+});
+
 console.log('\n' + passed + ' tests passed');

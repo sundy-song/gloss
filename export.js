@@ -153,6 +153,7 @@ async function load() {
     items.length + ' 段对照 · 笔记 ' + (notes.length + withNote) + ' 条 · ' + (model.site || '');
   render();
   if (!items.length) setMessage('这一页还没有译文，请先在网页上翻译本页。', true);
+  else if (model.incomplete) setMessage('这一页还没翻完：视口以外的段落还没有译文。回到网页点「继续翻完整页」后再导出。', true);
 }
 
 bind();

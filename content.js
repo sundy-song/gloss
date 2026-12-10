@@ -2,7 +2,7 @@
  * content.js — 找到英文文本块，请求翻译，把中文插到原文下方（双语）。
  *
  * 设计要点：
- *  - 不改动原文（除「仅译文」模式），中文以独立节点插入，随时可整页清除。
+ *  - 不改写原文节点。「仅中文」只在视觉上藏起原文，译文仍是独立节点。
  *  - 以「块级归属元素」为单位翻译，保证一段原文对应一段中文，语序不乱。
  *  - 动态内容用 MutationObserver 增量处理；失败不阻塞页面。
  */
@@ -26,6 +26,7 @@
     mode: 'bilingual',
     lang: 'zh',
     learn: true,
+    shadow: false,
     engine: 'auto',
     apiBase: 'https://api.deepseek.com/v1',
     apiKey: '',
@@ -50,7 +51,6 @@
   /** 译文插入位置：追加到元素内部（避免破坏表格/列表结构） */
   const APPEND_INSIDE = new Set(['TD', 'TH', 'LI', 'DT', 'DD']);
 
-  const MAX_TEXT_PER_JOB = 2400;
   const BATCH_SIZE = 10;
   const SCAN_LIMIT = 400;
 
@@ -65,7 +65,9 @@
     needsGesture: false,
     lastError: '',
     lastEngine: '',
-    pairs: []
+    pairs: [],
+    fullPage: false,
+    pendingFull: false
   };
 
   const appliedOwners = new Set();
@@ -178,6 +180,59 @@
     return nodes;
   }
 
+  function inReadBand(el) {
+    if (state.fullPage) return true;
+    let rect;
+    try {
+      rect = el.getBoundingClientRect();
+    } catch (e) {
+      return false;
+    }
+    if (!rect || (rect.width === 0 && rect.height === 0)) return false;
+    const vh = window.innerHeight || 800;
+    return rect.bottom >= -vh && rect.top <= vh * 2;
+  }
+
+  function forEachRoot(fn) {
+    const seen = new Set();
+    const visit = (root) => {
+      if (!root || seen.has(root)) return;
+      seen.add(root);
+      fn(root);
+      if (!root.querySelectorAll) return;
+      root.querySelectorAll('*').forEach((el) => {
+        if (el.id === 'dsbt-hud-host') return;
+        if (el.shadowRoot) visit(el.shadowRoot);
+      });
+    };
+    visit(document);
+  }
+
+  function queryAllDeep(selector) {
+    const out = [];
+    forEachRoot((root) => {
+      if (!root.querySelectorAll) return;
+      root.querySelectorAll(selector).forEach((el) => out.push(el));
+    });
+    return out;
+  }
+
+  function observeOpenShadows(root) {
+    if (state.settings.shadow !== true || !root || !root.querySelectorAll) return;
+    root.querySelectorAll('*').forEach((el) => {
+      if (el.id === 'dsbt-hud-host') return;
+      const shadow = el.shadowRoot;
+      if (!shadow || shadow.__dsbtObserved) return;
+      try {
+        observer.observe(shadow, { childList: true, subtree: true });
+        shadow.__dsbtObserved = true;
+      } catch (e) {
+        /* 封闭的 Shadow DOM 从外面拿不到 shadowRoot */
+      }
+      observeOpenShadows(shadow);
+    });
+  }
+
   function collectJobs(root) {
     const owners = new Map();
     let accepted = 0;
@@ -219,6 +274,7 @@
 
     const jobs = [];
     let truncated = false;
+    let outside = false;
     for (const owner of owners.keys()) {
       if (jobs.length >= SCAN_LIMIT) {
         truncated = true;
@@ -229,7 +285,10 @@
       if (!nodes.length) continue;
       let text = T.normalize(nodes.map((x) => x.nodeValue).join(' '));
       if (!text) continue;
-      if (text.length > MAX_TEXT_PER_JOB) text = text.slice(0, MAX_TEXT_PER_JOB);
+      if (!inReadBand(owner)) {
+        outside = true;
+        continue;
+      }
       if (!T.isTranslatable(text, state.lang, { minLength: 2 })) continue;
       if (T.shouldTranslateOwner && !T.shouldTranslateOwner(
         { tag: owner.tagName, role: owner.getAttribute('role') || '', textLength: text.length },
@@ -239,7 +298,29 @@
       const kind = isControl(owner) && text.length <= 32 ? 'inline' : 'block';
       jobs.push({ owner, nodes, text, kind });
     }
-    return { jobs, truncated: truncated || capped };
+    return { jobs, truncated: truncated || capped, outside };
+  }
+
+  function collectJobsDeep(root) {
+    const merged = collectJobs(root || document.body || document.documentElement);
+    if (state.settings.shadow !== true) return merged;
+    const jobs = merged.jobs.slice();
+    let truncated = merged.truncated;
+    let outside = merged.outside;
+    const visit = (node) => {
+      if (!node || !node.querySelectorAll) return;
+      node.querySelectorAll('*').forEach((el) => {
+        if (!el.shadowRoot || el.id === 'dsbt-hud-host') return;
+        if (inSkippedRegion(el) || isButtonEl(el)) return;
+        const sub = collectJobs(el.shadowRoot);
+        jobs.push.apply(jobs, sub.jobs);
+        truncated = truncated || sub.truncated;
+        outside = outside || sub.outside;
+        visit(el.shadowRoot);
+      });
+    };
+    visit(root || document.body || document.documentElement);
+    return { jobs, truncated, outside };
   }
 
   /* ------------------------------------------------------------------ */
@@ -309,6 +390,51 @@
     return div;
   }
 
+  function saveOverride(sourceText, zh) {
+    const pair = state.pairs.find((item) => item && item.en === sourceText);
+    if (pair) pair.zh = zh;
+    try {
+      chrome.runtime.sendMessage({
+        type: 'dsbt:override:set',
+        lang: state.lang,
+        text: sourceText,
+        zh,
+        url: location.href
+      });
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
+  function bindZhEdit(node, sourceText) {
+    if (!node) return;
+    node.__dsbtSrc = sourceText;
+    node.title = '双击修改译文，同一句以后都用你的版本';
+    node.addEventListener('dblclick', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      node.contentEditable = 'true';
+      try {
+        node.focus();
+      } catch (e) {
+        /* ignore */
+      }
+    });
+    node.addEventListener('blur', () => {
+      if (node.contentEditable !== 'true') return;
+      node.contentEditable = 'false';
+      node.removeAttribute('contenteditable');
+      const zh = String(node.textContent || '').trim();
+      const src = node.__dsbtSrc;
+      if (!src || !zh) return;
+      saveOverride(src, zh);
+    });
+  }
+
+  function hideOriginal(owner) {
+    if (owner && owner.setAttribute) owner.setAttribute('data-dsbt-hide-src', '');
+  }
+
   function insertBlock(job, zh) {
     const owner = job.owner;
     const ref = insertionRef(job);
@@ -330,6 +456,7 @@
       owner.insertAdjacentElement('afterend', div);
     }
 
+    bindZhEdit(div, job.text);
     div.addEventListener('mouseenter', () => {
       try {
         blockEl.setAttribute('data-dsbt-hit', '');
@@ -391,7 +518,8 @@
       state.stats.inline += 1;
     } else if (state.mode === 'replace') {
       job.n = state.pairs.length + 1;
-      replaceOwnText(job.owner, job.nodes, text);
+      job.zhNode = insertBlock(job, text);
+      hideOriginal(job.owner);
     } else {
       job.n = state.pairs.length + 1;
       job.zhNode = insertBlock(job, text);
@@ -418,7 +546,7 @@
   }
 
   function removeTermBoxes() {
-    document.querySelectorAll('[data-dsbt-terms]').forEach((el) => el.remove());
+    queryAllDeep('[data-dsbt-terms]').forEach((el) => el.remove());
     ownerTerms.clear();
   }
 
@@ -453,6 +581,22 @@
       zh.textContent = t.zh;
       chip.appendChild(en);
       chip.appendChild(zh);
+      chip.title = '加入生词本';
+      chip.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        try {
+          chrome.runtime.sendMessage({
+            type: 'dsbt:vocab:add',
+            word: t.text,
+            zh: t.zh,
+            url: location.href
+          });
+        } catch (e) {
+          /* ignore */
+        }
+        chip.title = '已加入生词本';
+      });
       box.appendChild(chip);
     });
   }
@@ -511,15 +655,18 @@
 
   function clearAll() {
     generation += 1;
-    document.querySelectorAll('[data-dsbt-block],[data-dsbt-inline],[data-dsbt-terms]').forEach((el) => el.remove());
+    queryAllDeep('[data-dsbt-block],[data-dsbt-inline],[data-dsbt-terms]').forEach((el) => el.remove());
+    queryAllDeep('[data-dsbt-hide-src]').forEach((el) => el.removeAttribute('data-dsbt-hide-src'));
     for (const owner of appliedOwners) {
       try {
         restoreOwnText(owner);
+        if (owner && owner.removeAttribute) owner.removeAttribute('data-dsbt-hide-src');
       } catch (e) {
         /* 元素可能已卸载 */
       }
     }
     appliedOwners.clear();
+    state.pendingFull = false;
     queuedOwners.clear();
     moreWork = false;
     queue = [];
@@ -565,27 +712,56 @@
       } catch (e) {
         finish({ ok: false, error: String(e && e.message ? e.message : e) });
       }
-      setTimeout(() => finish({ ok: false, error: '翻译超时' }), 120000);
+      setTimeout(() => finish({ ok: false, error: '翻译超时', retryable: true }), 120000);
     });
   }
 
   function enqueueScan(root) {
     if (!state.enabled) return;
     let result;
+    const scanRoot = root || document.body || document.documentElement;
     try {
-      result = collectJobs(root || document.body || document.documentElement);
+      result = collectJobsDeep(scanRoot);
+      observeOpenShadows(scanRoot);
     } catch (e) {
       console.warn('[DSBT] 扫描失败', e);
       return;
     }
     const jobs = result.jobs;
     if (result.truncated) moreWork = true;
+    if (result.outside) state.pendingFull = true;
+    else if (state.fullPage) state.pendingFull = false;
     for (const job of jobs) {
       if (queuedOwners.has(job.owner) || inflightOwners.has(job.owner) || appliedOwners.has(job.owner)) continue;
       queuedOwners.add(job.owner);
       queue.push(job);
     }
     if (queue.length) runQueue();
+    else updateHud();
+  }
+
+  async function overridesFor(jobs) {
+    try {
+      const res = await chrome.storage.local.get('dsbt:overrides');
+      const map = (res && res['dsbt:overrides']) || {};
+      return jobs.map((job) => {
+        const entry = map[state.lang + '\n' + job.text];
+        if (!entry) return '';
+        return String(typeof entry === 'string' ? entry : entry.zh || '').trim();
+      });
+    } catch (e) {
+      return jobs.map(() => '');
+    }
+  }
+
+  function partsOf(job) {
+    const prepared = T.prepareJobText ? T.prepareJobText(job.text) : { parts: [job.text] };
+    return prepared.parts && prepared.parts.length ? prepared.parts : [job.text];
+  }
+
+  function stitchJob(parts) {
+    if (T.joinTranslations) return T.joinTranslations(parts, state.lang);
+    return (parts || []).map((part) => String(part || '').trim()).join('');
   }
 
   async function runQueue() {
@@ -597,43 +773,90 @@
     try {
       while (state.enabled && queue.length && gen === generation) {
         const batch = queue.splice(0, BATCH_SIZE);
-        const texts = batch.map((j) => j.text);
-        batch.forEach((j) => inflightOwners.add(j.owner));
+        batch.forEach((job) => inflightOwners.add(job.owner));
+        const saved = await overridesFor(batch);
+        const pending = [];
+        batch.forEach((job, index) => {
+          const custom = saved[index];
+          if (!custom) {
+            pending.push(job);
+            return;
+          }
+          inflightOwners.delete(job.owner);
+          queuedOwners.delete(job.owner);
+          if (applyJob(job, custom)) queueTerms(job);
+          else appliedOwners.add(job.owner);
+        });
 
-        const res = await requestTranslation(texts);
-        const dropBatch = () =>
-          batch.forEach((job) => {
+        if (!pending.length) {
+          updateHud();
+          await sleep(20);
+          continue;
+        }
+
+        const flat = [];
+        const owners = [];
+        pending.forEach((job, jobIndex) => {
+          const parts = partsOf(job);
+          job._partCount = parts.length;
+          parts.forEach((part) => {
+            flat.push(part);
+            owners.push(jobIndex);
+          });
+        });
+
+        const res = await requestTranslation(flat);
+        const dropPending = () =>
+          pending.forEach((job) => {
             inflightOwners.delete(job.owner);
             queuedOwners.delete(job.owner);
           });
 
         if (gen !== generation) {
-          dropBatch();
+          dropPending();
           break;
         }
 
         if (res && !res.ok && res.needsGesture) {
-          dropBatch();
+          dropPending();
           state.needsGesture = true;
           updateHud();
           break;
         }
 
-        const results = res && res.ok ? res.results || [] : [];
-        if (res && res.ok) state.lastEngine = res.engine || state.lastEngine;
-        if (res && !res.ok) {
-          state.lastError = res.error || '翻译失败';
-          state.stats.failed += batch.length;
-        }
+        const results = Array.isArray(res && res.results) ? res.results : [];
+        if (res && res.engine) state.lastEngine = res.engine || state.lastEngine;
+        if (res && !res.ok && !res.partial) state.lastError = res.error || '翻译失败';
 
-        batch.forEach((job, i) => {
+        const grouped = pending.map(() => []);
+        results.forEach((zh, index) => {
+          const jobIndex = owners[index];
+          if (jobIndex == null) return;
+          grouped[jobIndex].push(zh);
+        });
+
+        pending.forEach((job, jobIndex) => {
           inflightOwners.delete(job.owner);
           queuedOwners.delete(job.owner);
-          const zh = results[i];
+          const pieces = grouped[jobIndex];
+          const zh = pieces.length === job._partCount ? stitchJob(pieces) : '';
           if (zh && applyJob(job, zh)) {
             if (state.lastError) state.lastError = '';
             queueTerms(job);
+            return;
           }
+          if (zh && String(zh).trim() === job.text) {
+            appliedOwners.add(job.owner);
+            return;
+          }
+          job.attempts = (job.attempts || 0) + 1;
+          const allow = job.attempts < 3 && res && (res.ok || res.retryable || res.partial);
+          if (allow && state.enabled && gen === generation) {
+            queuedOwners.add(job.owner);
+            queue.push(job);
+            return;
+          }
+          state.stats.failed += 1;
         });
 
         updateHud();
@@ -644,10 +867,14 @@
     } finally {
       state.running = false;
       updateHud();
-      if (queue.length && state.enabled) setTimeout(runQueue, 300);
-      else if (moreWork && state.enabled) {
+      if (queue.length && state.enabled && gen === generation) setTimeout(runQueue, 300);
+      else if (moreWork && state.enabled && gen === generation) {
         moreWork = false;
         scheduleScan(500);
+      } else if (state.pendingFull && !state.fullPage) {
+        updateHud();
+      } else if (state.stats.failed > 0) {
+        updateHud();
       } else scheduleHudHide();
     }
   }
@@ -687,19 +914,26 @@
       '.pill.show{opacity:1;transform:none}',
       '.pill.err{background:rgba(255,240,238,.95);border-color:rgba(255,69,58,.32);color:#c9271c}',
       '.txt{flex:1;min-width:0}',
-      '.btn{flex:0 0 auto;border:0;border-radius:999px;padding:6px 13px;font:inherit;font-size:12px;',
+      '.btn,.more{flex:0 0 auto;border:0;border-radius:999px;padding:6px 13px;font:inherit;font-size:12px;',
       'background:linear-gradient(180deg,#f6f7fa,#dfe2e9);color:#1a1b20;cursor:pointer;pointer-events:auto;border:1px solid rgba(24,26,35,.12);',
       'box-shadow:0 1px 2px rgba(16,20,40,.08)}',
-      '.btn:hover{filter:brightness(1.05)}',
-      '.btn[hidden]{display:none}',
+      '.btn:hover,.more:hover{filter:brightness(1.05)}',
+      '.btn[hidden],.more[hidden]{display:none}',
       '</style>',
-      '<div class="pill"><span class="txt"></span><button class="btn" hidden></button></div>'
+      '<div class="pill"><span class="txt"></span><button class="more" hidden>继续翻完整页</button><button class="btn" hidden></button></div>'
     ].join('');
     document.documentElement.appendChild(hudHost);
     shadow.querySelector('.btn').addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
       downloadBuiltinModel();
+    });
+    shadow.querySelector('.more').addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      state.fullPage = true;
+      state.pendingFull = false;
+      enqueueScan(document.body || document.documentElement);
     });
     return hudHost;
   }
@@ -711,8 +945,16 @@
     return {
       pill: shadow.querySelector('.pill'),
       txt: shadow.querySelector('.txt'),
-      btn: shadow.querySelector('.btn')
+      btn: shadow.querySelector('.btn'),
+      more: shadow.querySelector('.more')
     };
+  }
+
+  function syncMoreButton(parts) {
+    if (!parts || !parts.more) return;
+    const show = !!(state.pendingFull && !state.fullPage && state.enabled && !state.needsGesture);
+    parts.more.hidden = !show;
+    parts.more.textContent = '继续翻完整页';
   }
 
   function hideHud() {
@@ -726,6 +968,7 @@
     if (!parts) return;
     parts.pill.classList.toggle('err', !!isError);
     parts.btn.hidden = true;
+    syncMoreButton(parts);
     parts.txt.textContent = message || '正在翻译…';
     parts.pill.classList.add('show');
     clearTimeout(hudHideTimer);
@@ -736,11 +979,21 @@
       hideHud();
       return;
     }
-    if (!hudHost && !state.running && !state.lastError && !state.needsGesture && !queue.length) return;
+    if (
+      !hudHost &&
+      !state.running &&
+      !state.lastError &&
+      !state.needsGesture &&
+      !queue.length &&
+      !state.stats.failed &&
+      !(state.pendingFull && !state.fullPage)
+    ) return;
     const parts = hudParts();
     if (!parts) return;
 
     parts.btn.hidden = !state.needsGesture;
+    syncMoreButton(parts);
+    const failedNote = state.stats.failed > 0 ? '失败 ' + state.stats.failed + ' 段' : '';
     if (state.needsGesture) {
       parts.pill.classList.remove('err');
       parts.txt.textContent = '需要先下载离线翻译包（仅一次，几十 MB）';
@@ -752,7 +1005,7 @@
 
     if (state.lastError) {
       parts.pill.classList.add('err');
-      parts.txt.textContent = '双语翻译失败：' + state.lastError;
+      parts.txt.textContent = '双语翻译失败：' + state.lastError + (failedNote ? ' · ' + failedNote : '');
       parts.pill.classList.add('show');
       scheduleHudHide(8000);
       return;
@@ -761,8 +1014,25 @@
     if (state.running || queue.length) {
       const pending = queue.length + inflightOwners.size;
       parts.pill.classList.remove('err');
-      parts.txt.textContent = '双语翻译中… 已完成 ' + state.stats.done + (pending ? ' · 待处理 ' + pending : '');
+      parts.txt.textContent =
+        '双语翻译中… 已完成 ' + state.stats.done + (pending ? ' · 待处理 ' + pending : '') + (failedNote ? ' · ' + failedNote : '');
       parts.pill.classList.add('show');
+      return;
+    }
+
+    if (failedNote) {
+      parts.pill.classList.add('err');
+      parts.txt.textContent = failedNote;
+      parts.pill.classList.add('show');
+      scheduleHudHide(8000);
+      return;
+    }
+
+    if (state.pendingFull && !state.fullPage) {
+      parts.pill.classList.remove('err');
+      parts.txt.textContent = '已翻译当前视口附近';
+      parts.pill.classList.add('show');
+      clearTimeout(hudHideTimer);
     }
   }
 
@@ -792,17 +1062,27 @@
     state.needsGesture = false;
     flashHud('正在准备离线翻译包…');
     try {
-      const target = state.lang === 'zh-Hant' ? 'zh-Hant' : 'zh';
-      const translator = await Translator.create({
-        sourceLanguage: 'en',
-        targetLanguage: target,
-        monitor(m) {
-          m.addEventListener('downloadprogress', (event) => {
-            const percent = Math.round((event.loaded || 0) * 100);
-            flashHud('正在下载离线翻译包 ' + percent + '%');
+      const targets = T.builtinTargets ? T.builtinTargets(state.lang) : [state.lang || 'zh'];
+      let translator = null;
+      let lastError = null;
+      for (const target of targets) {
+        try {
+          translator = await Translator.create({
+            sourceLanguage: 'en',
+            targetLanguage: target,
+            monitor(m) {
+              m.addEventListener('downloadprogress', (event) => {
+                const percent = Math.round((event.loaded || 0) * 100);
+                flashHud('正在下载离线翻译包 ' + percent + '%');
+              });
+            }
           });
+          break;
+        } catch (e) {
+          lastError = e;
         }
-      });
+      }
+      if (!translator) throw lastError || new Error('无法下载目标语言的离线翻译包');
       translator.destroy();
       flashHud('离线翻译包已就绪，继续翻译', false, 2500);
       clearAll();
@@ -838,7 +1118,7 @@
 
     const engineChanged = prev.engine !== settings.engine || prev.lang !== settings.lang ||
       prev.mode !== settings.mode || prev.apiBase !== settings.apiBase || prev.apiKey !== settings.apiKey ||
-      prev.model !== settings.model;
+      prev.model !== settings.model || prev.shadow !== settings.shadow;
 
     // 开或关只看网站记忆（顶层）或本框架的 Alt+T（iframe），不看全局 enabled。
     if (!state.enabled) return;
@@ -960,7 +1240,8 @@
       createdAt: new Date().toISOString(),
       lang: state.lang,
       items,
-      notes: noteItems
+      notes: noteItems,
+      incomplete: !!(state.pendingFull && !state.fullPage) || queue.length > 0 || inflightOwners.size > 0
     };
   }
 
@@ -989,7 +1270,7 @@
         sendResponse(statusPayload());
         return;
       }
-      if (!isTopFrame && (msg.type === 'dsbt:status' || msg.type === 'dsbt:scan' || msg.type === 'dsbt:export')) {
+      if (!isTopFrame && (msg.type === 'dsbt:status' || msg.type === 'dsbt:scan' || msg.type === 'dsbt:rescan' || msg.type === 'dsbt:export')) {
         return;
       }
       if (msg.type === 'dsbt:status') {
@@ -998,6 +1279,7 @@
       }
       if (msg.type === 'dsbt:scan') {
         // 「翻译本页」先写入网站记忆，再发扫描。存储通知可能还没到，这里直接开。
+        // 这是补翻，不清空已有译文，也不改成整页。
         if (!state.enabled && msg.remembered === true && isTopFrame) state.enabled = true;
         if (!state.enabled) {
           sendResponse({ ok: false, error: '这个网站的翻译当前是关闭的，请先打开开关' });
@@ -1006,6 +1288,21 @@
         clearTimeout(scanTimer);
         enqueueScan(document.body);
         flashHud(isTopFrame ? '已开始翻译本页' : '已开始翻译此框架', false, 2000);
+        sendResponse(statusPayload());
+        return;
+      }
+      if (msg.type === 'dsbt:rescan') {
+        if (!state.enabled) {
+          sendResponse({ ok: false, error: '这个网站的翻译当前是关闭的，请先打开开关' });
+          return;
+        }
+        clearTimeout(scanTimer);
+        clearAll();
+        state.enabled = true;
+        state.fullPage = true;
+        state.pendingFull = false;
+        scheduleScan(80);
+        flashHud('正在重新扫描整页', false, 2000);
         sendResponse(statusPayload());
         return;
       }
@@ -1063,8 +1360,49 @@
     /* ignore */
   }
 
-  window.addEventListener('popstate', () => scheduleScan(600), true);
-  window.addEventListener('hashchange', () => scheduleScan(600), true);
+  let routeTimer = 0;
+  function scheduleRoute() {
+    if (!state.enabled) return;
+    clearTimeout(routeTimer);
+    routeTimer = setTimeout(() => {
+      if (!state.enabled) return;
+      clearAll();
+      state.enabled = true;
+      state.fullPage = false;
+      state.pendingFull = false;
+      scheduleScan(80);
+    }, 400);
+  }
+
+  function hookHistory() {
+    ['pushState', 'replaceState'].forEach((name) => {
+      const orig = history[name];
+      if (typeof orig !== 'function' || orig.__dsbt) return;
+      const wrapped = function () {
+        const ret = orig.apply(this, arguments);
+        scheduleRoute();
+        return ret;
+      };
+      wrapped.__dsbt = true;
+      try {
+        history[name] = wrapped;
+      } catch (e) {
+        /* ignore */
+      }
+    });
+  }
+
+  window.addEventListener('popstate', () => scheduleRoute(), true);
+  window.addEventListener('hashchange', () => scheduleRoute(), true);
+  hookHistory();
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (!state.enabled || state.fullPage) return;
+      scheduleScan(400);
+    },
+    { passive: true, capture: true }
+  );
 
   loadSettings();
 })();

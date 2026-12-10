@@ -24,6 +24,7 @@ const DEFAULTS = {
   mode: 'bilingual',
   lang: 'zh',
   learn: true,
+  shadow: false,
   engine: 'auto',
   apiBase: 'https://api.deepseek.com/v1',
   apiKey: '',
@@ -49,6 +50,8 @@ const el = {
   mode: document.querySelectorAll('input[name="mode"]'),
   lang: $('lang'),
   learn: $('learn'),
+  shadow: $('shadow'),
+  vocabList: $('vocabList'),
   engine: $('engine'),
   custom: $('custom'),
   apiBase: $('apiBase'),
@@ -113,6 +116,7 @@ function siteOn() {
 function renderSettings() {
   el.lang.value = LANG_VALUES.indexOf(settings.lang) >= 0 ? settings.lang : 'zh';
   el.learn.checked = settings.learn !== false;
+  if (el.shadow) el.shadow.checked = settings.shadow === true;
   el.engine.value = settings.engine || 'auto';
   el.apiBase.value = settings.apiBase || '';
   el.apiKey.value = settings.apiKey || '';
@@ -190,7 +194,11 @@ async function ensureContentScript(tab) {
     await chrome.scripting.insertCSS({ target: { tabId: tab.id, allFrames }, files: ['content.css'] });
     await chrome.scripting.executeScript({
       target: { tabId: tab.id, allFrames },
-      files: ['lib/text.js', 'content.js']
+      files: ['lib/text.js', 'lib/terms.js', 'content.js']
+    });
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id, allFrames: false },
+      files: ['lib/text.js', 'annotate.js']
     });
   };
 
@@ -261,6 +269,35 @@ el.mode.forEach((input) => {
 
 el.lang.addEventListener('change', () => saveSettings({ lang: el.lang.value }));
 el.learn.addEventListener('change', () => saveSettings({ learn: el.learn.checked }));
+el.shadow.addEventListener('change', () => saveSettings({ shadow: el.shadow.checked }));
+
+async function renderVocab() {
+  if (!el.vocabList) return;
+  const res = await chrome.storage.local.get('dsbt:vocab');
+  const items = Array.isArray(res && res['dsbt:vocab']) ? res['dsbt:vocab'] : [];
+  el.vocabList.textContent = '';
+  if (!items.length) {
+    const empty = document.createElement('p');
+    empty.className = 'empty';
+    empty.textContent = '还没有生词。点页面上的词卡即可保存。';
+    el.vocabList.appendChild(empty);
+    return;
+  }
+  items.slice(0, 12).forEach((item) => {
+    const row = document.createElement('div');
+    row.className = 'usage-row';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = item.word || '';
+    const num = document.createElement('span');
+    num.className = 'num';
+    num.textContent = item.zh || '';
+    row.title = item.url || '';
+    row.appendChild(name);
+    row.appendChild(num);
+    el.vocabList.appendChild(row);
+  });
+}
 el.engine.addEventListener('change', () => saveSettings({ engine: el.engine.value }));
 
 let apiTimer = 0;
@@ -572,11 +609,15 @@ el.usageReset.addEventListener('click', async () => {
   await loadSites();
   try {
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== 'local' || !changes[SITES_KEY]) return;
-      const map = changes[SITES_KEY].newValue;
-      siteMap = map && typeof map === 'object' ? map : {};
-      el.enabled.checked = siteOn();
+      if (area !== 'local') return;
+      if (changes[SITES_KEY]) {
+        const map = changes[SITES_KEY].newValue;
+        siteMap = map && typeof map === 'object' ? map : {};
+        el.enabled.checked = siteOn();
+      }
+      if (changes['dsbt:vocab']) renderVocab();
     });
+    renderVocab();
   } catch (e) {
     /* ignore */
   }

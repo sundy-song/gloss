@@ -90,6 +90,7 @@ dd > .dsbt-zh {
 
 .dsbt-term {
   display: inline-flex !important;
+  cursor: pointer !important;
   align-items: baseline;
   gap: 0.4em;
   padding: 0.14em 0.62em !important;
@@ -223,6 +224,19 @@ dd > .dsbt-zh {
     background: rgba(200, 204, 214, 0.18);
     color: #e2e5ec;
   }
+}
+
+/* 仅中文：原文节点留在 DOM 里给批注定位，视觉上藏起来。子节点用 rem，避免被父级 font-size:0 缩没。 */
+[data-dsbt-hide-src] {
+  font-size: 0 !important;
+  line-height: 0 !important;
+}
+
+[data-dsbt-hide-src] .dsbt-zh,
+[data-dsbt-hide-src] .dsbt-terms,
+[data-dsbt-hide-src] .dsbt-note-card {
+  font-size: calc(1rem * var(--dsbt-zh-scale, 1)) !important;
+  line-height: 1.62 !important;
 }
 
 @media print {
