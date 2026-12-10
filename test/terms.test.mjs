@@ -47,6 +47,14 @@ test('只有常见词时不硬凑', () => {
   assert.deepEqual(list, []);
 });
 
+test('句首产品名和常见词的变形不占词卡', () => {
+  const list = T.extractCandidates('Kubernetes stores each shadow root beside the mutation observer.', { limit: 3 })
+    .map((x) => x.text.toLowerCase());
+  assert.equal(list.some((item) => item.includes('kubernetes')), false, list.join(' / '));
+  assert.equal(list.includes('stores'), false, list.join(' / '));
+  assert.ok(list.includes('shadow root') || list.includes('mutation observer'), list.join(' / '));
+});
+
 test('句首大写的搭配仍留下，句中人名不留', () => {
   const list = T.extractCandidates('Working memory is how readers hold a shadow root.', { limit: 2 })
     .map((x) => x.text.toLowerCase());

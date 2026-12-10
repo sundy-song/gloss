@@ -151,16 +151,18 @@
 
   function linkClusterOf(el) {
     if (!el || !el.querySelectorAll || !T.isLinkCluster) return false;
-    const links = el.querySelectorAll('a');
-    if (links.length < 5) return false;
     const linkLengths = [];
-    links.forEach((link) => linkLengths.push(T.normalize(link.textContent || '').length));
+    el.querySelectorAll('a, [role="link"]').forEach((link) => {
+      if (link.tagName !== 'A' && link.closest && link.closest('a')) return;
+      linkLengths.push(T.normalize(link.textContent || '').length);
+    });
+    if (linkLengths.length < 5) return false;
     let hasLongParagraph = false;
     el.querySelectorAll('p, li, td, th, blockquote, h1, h2, h3').forEach((para) => {
-      if (para.closest && para.closest('a')) return;
+      if (para.closest && (para.closest('a') || para.closest('[role="link"]'))) return;
       if (T.normalize(para.textContent || '').length > 80) hasLongParagraph = true;
     });
-    return T.isLinkCluster({ linkCount: links.length, linkLengths, hasLongParagraph });
+    return T.isLinkCluster({ linkCount: linkLengths.length, linkLengths, hasLongParagraph });
   }
 
   function inLinkCluster(el) {

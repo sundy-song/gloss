@@ -169,6 +169,8 @@ test('页眉导航页脚侧栏、按钮和短链接不翻译', () => {
   assert.equal(T.shouldTranslateOwner({ tag: 'BUTTON', role: '', textLength: 4 }, []), false);
   assert.equal(T.shouldTranslateOwner({ tag: 'P', role: 'button', textLength: 12 }, []), false);
   assert.equal(T.shouldTranslateOwner({ tag: 'A', role: '', textLength: 8 }, [{ tag: 'P', role: '' }]), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'DIV', role: 'link', textLength: 8 }, []), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'DIV', role: 'link', textLength: 80 }, []), true);
   assert.equal(T.shouldTranslateOwner({ tag: 'A', role: '', textLength: 80 }, [{ tag: 'ARTICLE', role: '' }]), true);
   assert.equal(T.shouldTranslateOwner({ tag: 'P', role: '', textLength: 80 }, [{ tag: 'ARTICLE', role: '' }]), true);
 });
