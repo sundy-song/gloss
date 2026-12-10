@@ -48,6 +48,18 @@ test('按句切分且不超长', () => {
   chunks.forEach((c) => assert.ok(c.length <= 40, 'chunk too long: ' + c));
   assert.equal(chunks.join(' '), text);
 });
+test('超长单句在空格处切开，不切断单词', () => {
+  const word = 'supercalifragilistic';
+  const text = word + ' ' + word + ' tail';
+  const chunks = T.chunkText(text, 25);
+  assert.equal(chunks.join(' '), text);
+  chunks.forEach((chunk) => {
+    chunk.split(/\s+/).forEach((piece) => {
+      assert.ok(text.split(/\s+/).includes(piece), '单词被切断：' + piece);
+    });
+  });
+  assert.ok(chunks.every((chunk) => !chunk.includes(word.slice(0, 8) + word.slice(10))), '不该从字母中间切开');
+});
 test('空文本', () => assert.deepEqual(T.chunkText('', 10), []));
 
 console.log('normalizeLang');
@@ -94,6 +106,50 @@ test('表格表头和单元格要翻译', () => {
   assert.equal(T.shouldTranslateOwner({ tag: 'LI', role: '', textLength: 28 }, [{ tag: 'UL', role: '' }]), true);
 });
 
+test('工具条、短标签和代码标记不翻译，长 summary 和表头仍翻译', () => {
+  assert.equal(T.shouldTranslateOwner({ tag: 'DIV', role: '', textLength: 40 }, [{ tag: 'DIV', role: 'toolbar' }]), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'A', role: 'tab', textLength: 12 }, []), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'LABEL', role: '', textLength: 8 }, []), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'SUMMARY', role: '', textLength: 12 }, []), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'SUMMARY', role: '', textLength: 80 }, []), true);
+  assert.equal(T.shouldTranslateOwner({ tag: 'TH', role: '', textLength: 6 }, [{ tag: 'TR', role: '' }]), true);
+  assert.equal(T.shouldTranslateOwner({ tag: 'P', role: '', textLength: 80, code: true }, []), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'BUTTON', role: '', textLength: 20 }, []), false);
+});
+
+test('链接密集且没有长段落时当作导航', () => {
+  assert.equal(T.isLinkCluster({
+    linkCount: 6,
+    linkLengths: [4, 5, 6, 8, 3, 7],
+    hasLongParagraph: false
+  }), true);
+  assert.equal(T.isLinkCluster({
+    linkCount: 6,
+    linkLengths: [4, 5, 6, 8, 3, 7],
+    hasLongParagraph: true
+  }), false);
+  assert.equal(T.isLinkCluster({ linkCount: 3, linkLengths: [4, 5, 6], hasLongParagraph: false }), false);
+});
+
+test('等宽预格式和符号密集的块像代码', () => {
+  assert.equal(T.looksLikeCode('const x = 1;', { fontFamily: 'ui-monospace, monospace', whiteSpace: 'pre-wrap' }), true);
+  assert.equal(T.looksLikeCode('Reading documentation is slow and careful.', { fontFamily: 'Georgia', whiteSpace: 'normal' }), false);
+  assert.equal(T.looksLikeCode('function ready(){ return fetch("/api"); }', { fontFamily: 'Georgia', whiteSpace: 'normal' }), true);
+});
+
+test('又矮又横跨视口的粘性条是顶栏', () => {
+  assert.equal(T.isStickyChrome({ position: 'sticky', height: 64, width: 1000, viewportWidth: 1100 }), true);
+  assert.equal(T.isStickyChrome({ position: 'fixed', height: 400, width: 1000, viewportWidth: 1100 }), false);
+  assert.equal(T.isStickyChrome({ position: 'static', height: 48, width: 1000, viewportWidth: 1100 }), false);
+});
+
+test('深色按背景亮度，透明时才看系统', () => {
+  assert.equal(T.isDarkSurface({ background: 'rgb(28, 30, 36)', colorScheme: 'light', systemDark: false }), true);
+  assert.equal(T.isDarkSurface({ background: 'rgb(255, 255, 255)', colorScheme: 'normal', systemDark: true }), false);
+  assert.equal(T.isDarkSurface({ background: 'rgba(0, 0, 0, 0)', colorScheme: '', systemDark: true }), true);
+  assert.equal(T.isDarkSurface({ background: 'transparent', colorScheme: 'dark', systemDark: false }), true);
+});
+
 test('页眉导航页脚侧栏、按钮和短链接不翻译', () => {
   assert.equal(T.shouldTranslateOwner({ tag: 'P', role: '', textLength: 80 }, [{ tag: 'NAV', role: '' }]), false);
   assert.equal(T.shouldTranslateOwner({ tag: 'P', role: '', textLength: 80 }, [{ tag: 'HEADER', role: '' }]), false);
@@ -111,6 +167,30 @@ test('只有记住开启的顶层页面才自动扫描', () => {
   assert.equal(T.shouldAutoScan({ topFrame: true, siteRemembered: true, autoRun: true }), true);
   assert.equal(T.shouldAutoScan({ topFrame: true, siteRemembered: false, autoRun: true }), false);
   assert.equal(T.shouldAutoScan({ topFrame: false, siteRemembered: true, autoRun: true }), false);
+  assert.equal(T.shouldAutoScan({
+    topFrame: false,
+    siteRemembered: true,
+    autoRun: true,
+    viewportWidth: 800,
+    viewportHeight: 600,
+    longBlocks: 2
+  }), true);
+  assert.equal(T.shouldAutoScan({
+    topFrame: false,
+    siteRemembered: true,
+    autoRun: true,
+    viewportWidth: 320,
+    viewportHeight: 200,
+    longBlocks: 4
+  }), false);
+  assert.equal(T.shouldAutoScan({
+    topFrame: false,
+    siteRemembered: false,
+    autoRun: true,
+    viewportWidth: 900,
+    viewportHeight: 700,
+    longBlocks: 3
+  }), false);
   assert.equal(T.shouldAutoScan({ topFrame: true, siteRemembered: true, autoRun: false }), false);
 });
 

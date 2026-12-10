@@ -167,6 +167,26 @@
       .card h3 { margin: 0 0 6px; font-size: 15px; }
       .card p { margin: 0; font-size: 13.5px; color: var(--ink-3); }
 
+      .linkbar { display: flex; gap: 14px; flex-wrap: wrap; margin: 8px 0 18px; }
+      .linkbar a { color: var(--ink-2); text-decoration: none; font-size: 13px; font-weight: 600; }
+      .mono-block {
+        margin: 12px 0 18px;
+        padding: 14px 16px;
+        border-radius: 12px;
+        background: #f4f1ea;
+        color: #241c12;
+        font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        white-space: pre-wrap;
+      }
+      .dark-box {
+        margin: 12px 0 8px;
+        padding: 16px 18px;
+        border-radius: 16px;
+        background: #1c1e24;
+        color: #e8eaef;
+      }
+      .dark-box p { margin: 0; }
+
       footer {
         max-width: 760px;
         margin: 44px auto 0;
@@ -279,6 +299,23 @@
           <h3>One keystroke</h3>
           <p>Press Alt+T to toggle translation for the current site.</p>
         </div>
+      </div>
+
+      <h2>Layout fixtures</h2>
+      <div class="linkbar">
+        <a href="#home">Home</a>
+        <a href="#docs">Docs</a>
+        <a href="#blog">Blog</a>
+        <a href="#pricing">Pricing</a>
+        <a href="#about">About</a>
+        <a href="#login">Login</a>
+      </div>
+      <p>Call the <code>fetch</code> method when the page is ready, then read the response body before you update the working memory of the view.</p>
+      <div class="mono-block">function ready() {
+  return fetch("/api");
+}</div>
+      <div class="dark-box">
+        <p>This container is dark even when the operating system theme is light. The number and the term chip should stay readable against this background.</p>
       </div>
 
       <footer>

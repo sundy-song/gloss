@@ -20,6 +20,7 @@ const DEFAULTS = {
   lang: 'zh',
   learn: true,
   shadow: false,
+  shadowOff: false,
   engine: 'auto',
   apiBase: 'https://api.deepseek.com/v1',
   apiKey: '',
@@ -389,23 +390,43 @@ function parseJsonLoose(content) {
   }
 }
 
-async function customTranslate(texts, lang, settings) {
+function proseSystemPrompt(lang) {
+  const key = normalizeLang(lang);
+  const name = (LANG_NAMES[key] || [String(lang || ''), String(lang || ''), String(lang || '')])[0];
+  const lead = key === 'zh'
+    ? '你在给正在看英文原文的人补一句中文。'
+    : key === 'zh-Hant'
+      ? '你在给正在看英文原文的人补一句繁体中文。'
+      : '你在给正在看原文的人补一句' + name + '。句子要短，用口语，英文术语和专名留下。';
+  return [
+    lead,
+    '用口语写出这句在说什么，句子短，顺，像在旁边解释，不要像公告或教科书。',
+    '术语、产品名、人名、代码、网址和数字按原文留下，不要翻译，也不要音译。',
+    '{{0}} 这类占位符原样保留。',
+    '不要加开头，不要总结，不要写「意为」「该」「进行」。',
+    '只返回 JSON：{"translations":["…"]}，条数和顺序与输入相同。'
+  ].join('\n');
+}
+
+function glossSystemPrompt(lang) {
+  const key = normalizeLang(lang);
+  const name = key === 'zh' ? '中文' : key === 'zh-Hant' ? '繁体中文' : (LANG_NAMES[key] || [String(lang || '')])[0];
+  return [
+    '每个字符串是一个英文词，或两三个词的搭配。',
+    '只给一个最常用的' + name + '说法，不要造句，不要解释。',
+    '产品名和人名原样保留。',
+    '只返回 JSON：{"translations":["…"]}，条数和顺序与输入相同。'
+  ].join('\n');
+}
+
+async function customTranslate(texts, lang, settings, purpose) {
   const endpoint = chatEndpoint(settings.apiBase);
-  const names = langNames(lang);
-  const target = names[0] + '（' + names[1] + '）';
-  const system =
-    'You are a precise translation engine used inside a browser extension. ' +
-    'Translate every string of the input JSON array into ' + target + '. ' +
-    'Some strings are single terms or short collocations; translate them as a dictionary would, ' +
-    'giving the most common meaning in that field rather than a full sentence. ' +
-    'Keep code identifiers, URLs, e-mail addresses and numbers unchanged. ' +
-    'Keep product names and personal names exactly as written (for example OpenAI, Claude, or a person\'s name); do not translate or transliterate them. ' +
-    'Placeholder tokens such as {{0}} must be copied unchanged. ' +
-    'Preserve the original meaning and tone; do not add explanations. ' +
-    'Return ONLY a JSON object like {"translations":["…","…"]} with exactly the same number of items in the same order.';
+  const gloss = purpose === 'gloss';
+  const system = gloss ? glossSystemPrompt(lang) : proseSystemPrompt(lang);
 
   const body = {
     model: settings.model || 'deepseek-chat',
+    temperature: gloss ? 0 : 0.3,
     messages: [
       { role: 'system', content: system },
       { role: 'user', content: JSON.stringify({ texts }) }
@@ -441,13 +462,16 @@ async function customTranslate(texts, lang, settings) {
   try {
     data = await withRetry(() => request(body), 3);
   } catch (e) {
-    // 某些兼容接口不支持 response_format，去掉后重试。401 不会进到这里的重试。
-    if (/\b400\b|response_format|json_object/i.test(String(e.message))) {
-      const fallback = Object.assign({}, body);
-      delete fallback.response_format;
-      data = await withRetry(() => request(fallback), 3);
-    } else {
-      throw e;
+    // 某些兼容接口不支持 temperature 或 response_format，去掉后重试。401 不会进到这里。
+    if (!/\b400\b|response_format|json_object|temperature/i.test(String(e.message))) throw e;
+    const withoutTemp = Object.assign({}, body);
+    delete withoutTemp.temperature;
+    try {
+      data = await withRetry(() => request(withoutTemp), 3);
+    } catch (e2) {
+      if (!/\b400\b|response_format|json_object/i.test(String(e2.message))) throw e2;
+      delete withoutTemp.response_format;
+      data = await withRetry(() => request(withoutTemp), 3);
     }
   }
 
@@ -491,14 +515,14 @@ function restoreText(text, slots) {
   return Text.restoreProperNouns(text, slots);
 }
 
-async function translateWith(engine, texts, lang, settings) {
+async function translateWith(engine, texts, lang, settings, purpose) {
   if (engine === 'builtin') {
     return { results: await builtinTranslate(texts, lang), usage: null, model: 'builtin' };
   }
   if (engine === 'google') {
     return { results: await googleTranslate(texts, lang), usage: null, model: 'google' };
   }
-  if (engine === 'custom') return customTranslate(texts, lang, settings);
+  if (engine === 'custom') return customTranslate(texts, lang, settings, purpose);
   throw new Error('未知翻译引擎：' + engine);
 }
 
@@ -571,6 +595,7 @@ async function handleTranslate(msg) {
 
   const settings = await getSettings();
   const lang = normalizeLang(msg.lang || settings.lang);
+  const purpose = msg && msg.purpose === 'gloss' ? 'gloss' : 'prose';
 
   let engine;
   try {
@@ -589,7 +614,7 @@ async function handleTranslate(msg) {
       results[i] = custom;
       return;
     }
-    const hit = cacheGet(engine + '|' + lang + '|' + text);
+    const hit = cacheGet(engine + '|' + lang + '|' + purpose + '|' + text);
     if (hit !== undefined) results[i] = hit;
     else missing.push(i);
   });
@@ -613,7 +638,7 @@ async function handleTranslate(msg) {
         restored.push(zh);
         if (zh) {
           map.set(job.text, zh);
-          cacheSet(engine + '|' + lang + '|' + job.text, zh);
+          cacheSet(engine + '|' + lang + '|' + purpose + '|' + job.text, zh);
         }
       });
       missing.forEach((i) => {
@@ -625,7 +650,7 @@ async function handleTranslate(msg) {
 
     let payload;
     try {
-      payload = await translateWith(engine, jobs.map((job) => job.masked), lang, settings);
+      payload = await translateWith(engine, jobs.map((job) => job.masked), lang, settings, purpose);
     } catch (e) {
       const partial = e && Array.isArray(e.partialResults) ? e.partialResults : null;
       if (partial) {
@@ -899,6 +924,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     setSettings(msg.patch || {})
       .then(sendResponse)
       .catch((e) => sendResponse({ ok: false, error: describeError(e) }));
+    return true;
+  }
+
+  if (msg.type === 'dsbt:site-enabled') {
+    const host = hostFromUrl((sender && sender.tab && sender.tab.url) || '');
+    isSiteEnabled(host).then((on) => sendResponse({ ok: true, on: on === true }));
     return true;
   }
 

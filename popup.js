@@ -25,6 +25,7 @@ const DEFAULTS = {
   lang: 'zh',
   learn: true,
   shadow: false,
+  shadowOff: false,
   engine: 'auto',
   apiBase: 'https://api.deepseek.com/v1',
   apiKey: '',
@@ -116,7 +117,7 @@ function siteOn() {
 function renderSettings() {
   el.lang.value = LANG_VALUES.indexOf(settings.lang) >= 0 ? settings.lang : 'zh';
   el.learn.checked = settings.learn !== false;
-  if (el.shadow) el.shadow.checked = settings.shadow === true;
+  if (el.shadow) el.shadow.checked = settings.shadowOff !== true;
   el.engine.value = settings.engine || 'auto';
   el.apiBase.value = settings.apiBase || '';
   el.apiKey.value = settings.apiKey || '';
@@ -269,7 +270,7 @@ el.mode.forEach((input) => {
 
 el.lang.addEventListener('change', () => saveSettings({ lang: el.lang.value }));
 el.learn.addEventListener('change', () => saveSettings({ learn: el.learn.checked }));
-el.shadow.addEventListener('change', () => saveSettings({ shadow: el.shadow.checked }));
+el.shadow.addEventListener('change', () => saveSettings({ shadowOff: el.shadow.checked !== true }));
 
 async function renderVocab() {
   if (!el.vocabList) return;
