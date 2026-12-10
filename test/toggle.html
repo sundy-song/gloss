@@ -17,7 +17,10 @@ window.chrome = {
   storage: {
     local: {
       get: function (k, cb) {
-        var o = { 'dsbt:settings': { enabled: false, autoRun: false, mode: 'bilingual', lang: 'zh' } };
+        var o = {
+          'dsbt:settings': { enabled: false, autoRun: false, mode: 'bilingual', lang: 'zh' },
+          'dsbt:sites': {}
+        };
         if (typeof cb === 'function') setTimeout(function () { cb(o); }, 0);
         return Promise.resolve(o);
       },
@@ -32,7 +35,7 @@ window.chrome = {
 <script>
 function fire(enabled) {
   window.__changes.forEach(function (fn) {
-    fn({ 'dsbt:settings': { newValue: { enabled: enabled, mode: 'bilingual', lang: 'zh' } } }, 'local');
+    fn({ 'dsbt:sites': { newValue: { file: !!enabled } } }, 'local');
   });
 }
 var out = {};

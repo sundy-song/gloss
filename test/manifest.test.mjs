@@ -196,4 +196,15 @@ test('批注在关闭状态下不生效', () => {
   assert.match(annotate, /if \(!state\.enabled\) return/, '批注未按开关拦截');
 });
 
+test('页面在读到网站记忆前保持关闭，并按范围收集', () => {
+  const content = read('content.js').toString('utf8');
+  assert.match(content, /const state = \{[\s\S]{0,240}enabled: false/);
+  assert.match(content, /shouldTranslateOwner/);
+  assert.match(content, /shouldAutoScan/);
+  assert.match(content, /dsbt:frame-toggle/);
+  const bg = read('background.js').toString('utf8');
+  assert.match(bg, /dsbt:sites/);
+  assert.match(bg, /自动模式永远不走自定义 API/);
+});
+
 console.log('\n' + passed + ' tests passed');

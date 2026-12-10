@@ -49,24 +49,41 @@ function createChrome() {
       onInstalled: { addListener: (fn) => listeners.onInstalled.push(fn) },
       onStartup: { addListener: (fn) => listeners.onStartup.push(fn) },
       onMessage: { addListener: (fn) => listeners.onMessage.push(fn) },
+      sendMessage: async (msg) => {
+        if (msg && msg.channel === 'dsbt:offscreen') {
+          if (msg.type === 'availability') return { ok: true, availability: offscreenAvailability };
+          if (msg.type === 'translate') return { ok: true, results: (msg.texts || []).map(() => '') };
+        }
+        return undefined;
+      },
       lastError: null
     },
     action: {
-      setBadgeText: async () => {},
-      setBadgeBackgroundColor: async () => {},
+      setBadgeText: async (opts) => {
+        badgeOps.push(Object.assign({ kind: 'text' }, opts));
+      },
+      setBadgeBackgroundColor: async (opts) => {
+        badgeOps.push(Object.assign({ kind: 'color' }, opts));
+      },
       setTitle: async () => {}
     },
     commands: { onCommand: { addListener: () => {} } },
     tabs: {
-      query: async () => [],
-      sendMessage: async () => {},
+      query: async () => tabsQueryResult,
+      sendMessage: async (tabId, msg, opts) => {
+        tabMessages.push({ tabId, msg, opts });
+        return { ok: true };
+      },
       create: async (opts) => {
         createTabCalls.push(opts);
         return { id: 1 };
       }
     },
+    scripting: {
+      executeScript: async () => scriptingResults
+    },
     offscreen: {
-      hasDocument: async () => false,
+      hasDocument: async () => true,
       createDocument: async () => {
         throw new Error('不应在本次测试中创建 offscreen 文档');
       }
@@ -78,6 +95,11 @@ function createChrome() {
 
 let fetchCalls = [];
 let createTabCalls = [];
+let tabsQueryResult = [];
+let scriptingResults = [{ frameId: 0, result: { focused: true, top: true } }];
+let tabMessages = [];
+let badgeOps = [];
+let offscreenAvailability = 'unsupported';
 let fetchImpl = async () => {
   throw new Error('fetch not stubbed');
 };
@@ -101,6 +123,11 @@ function loadBackground() {
   };
   fetchCalls = [];
   createTabCalls = [];
+  tabsQueryResult = [];
+  scriptingResults = [{ frameId: 0, result: { focused: true, top: true } }];
+  tabMessages = [];
+  badgeOps = [];
+  offscreenAvailability = 'unsupported';
   const sandbox = {
     chrome: createChrome(),
     fetch: fakeFetch,
@@ -112,9 +139,11 @@ function loadBackground() {
   };
   vm.createContext(sandbox);
   // background.js 用 importScripts 加载 lib/pricing.js
-  sandbox.importScripts = (name) => {
-    const file = path.join(root, name);
-    vm.runInContext(fs.readFileSync(file, 'utf8'), sandbox, { filename: name });
+  sandbox.importScripts = (...names) => {
+    for (const name of names) {
+      const file = path.join(root, name);
+      vm.runInContext(fs.readFileSync(file, 'utf8'), sandbox, { filename: name });
+    }
   };
   vm.runInContext(source, sandbox, { filename: 'background.js' });
   return sandbox;
@@ -232,6 +261,27 @@ await test('接口少返回条目时用空串补齐而不报错', async () => {
   assert.equal(res.results[1], '');
 });
 
+await test('译文保留产品名和人名，句子其余部分仍翻译', async () => {
+  const ctx = loadBackground();
+  fetchImpl = async (url, init) => {
+    const texts = JSON.parse(JSON.parse(init.body).messages[1].content).texts;
+    return customResponse({ translations: texts.map((t) => '译文 ' + t) });
+  };
+  const sentence = 'The team shipped Claude after Sam Altman joined OpenAI.';
+  const res = await ctx.handleTranslate({ texts: [sentence] });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const out = res.results[0];
+  assert.ok(out.includes('Claude'), out);
+  assert.ok(out.includes('Sam Altman'), out);
+  assert.ok(out.includes('OpenAI'), out);
+  assert.ok(out.includes('译文'), out);
+  const sent = JSON.parse(JSON.parse(fetchCalls[0].init.body).messages[1].content).texts[0];
+  assert.equal(sent.includes('OpenAI'), false, sent);
+  assert.equal(sent.includes('Claude'), false, sent);
+  assert.equal(sent.includes('Sam Altman'), false, sent);
+  assert.match(JSON.parse(fetchCalls[0].init.body).messages[0].content, /personal names|OpenAI/);
+});
+
 await test('请求体包含目标语言与模型名', async () => {
   const ctx = loadBackground();
   fetchImpl = async (url, init) => {
@@ -257,6 +307,109 @@ await test('chatEndpoint 处理已带路径的地址', async () => {
   assert.equal(ctx.chatEndpoint('https://x.com/v1/'), 'https://x.com/v1/chat/completions');
   assert.equal(ctx.chatEndpoint('https://x.com/v1/chat/completions'), 'https://x.com/v1/chat/completions');
   assert.throws(() => ctx.chatEndpoint(''));
+});
+
+console.log('\n自动引擎与按网站开关');
+
+function googlePayload(text) {
+  return {
+    ok: true,
+    status: 200,
+    async json() {
+      return [[[text, 'src', null, null]]];
+    }
+  };
+}
+
+await test('自动模式：内置模型已下载时用内置，不看 Key', async () => {
+  const ctx = loadBackground();
+  store['dsbt:settings'].engine = 'auto';
+  offscreenAvailability = 'available';
+  fetchImpl = async () => {
+    throw new Error('不应访问网络');
+  };
+  const engine = await ctx.resolveEngine(await ctx.getSettings());
+  assert.equal(engine, 'builtin');
+  assert.equal(fetchCalls.length, 0);
+});
+
+await test('自动模式：内置未下载时用 Google，即使填了 Key', async () => {
+  const ctx = loadBackground();
+  store['dsbt:settings'].engine = 'auto';
+  offscreenAvailability = 'unsupported';
+  fetchImpl = async (url) => {
+    assert.match(String(url), /translate\.googleapis\.com/);
+    return googlePayload('设置');
+  };
+  const engine = await ctx.resolveEngine(await ctx.getSettings());
+  assert.equal(engine, 'google');
+  assert.ok(fetchCalls.every((call) => String(call.url).includes('googleapis')));
+});
+
+await test('自动模式：内置和 Google 都不可用时回落内置，不调用自定义 API', async () => {
+  const ctx = loadBackground();
+  store['dsbt:settings'].engine = 'auto';
+  offscreenAvailability = 'unsupported';
+  fetchImpl = async (url) => {
+    if (String(url).includes('api.example.com')) throw new Error('不应调用自定义 API');
+    throw new Error('network');
+  };
+  const res = await ctx.handleTranslate({ texts: ['Hello there'] });
+  assert.equal(res.engine, 'builtin');
+  assert.ok(!fetchCalls.some((call) => String(call.url).includes('api.example.com')));
+});
+
+await test('手动选择自定义 API 才使用 Key', async () => {
+  const ctx = loadBackground();
+  store['dsbt:settings'].engine = 'custom';
+  fetchImpl = async (url, init) => {
+    const texts = JSON.parse(JSON.parse(init.body).messages[1].content).texts;
+    return customResponse({ translations: texts.map((t) => '译:' + t) });
+  };
+  const res = await ctx.handleTranslate({ texts: ['Hello there'] });
+  assert.equal(res.ok, true);
+  assert.equal(res.engine, 'custom');
+  assert.match(fetchCalls[0].url, /api\.example\.com/);
+});
+
+await test('开关按网站记住，不改全局 enabled', async () => {
+  const ctx = loadBackground();
+  store['dsbt:settings'].enabled = false;
+  await ctx.setSiteEnabled('docs.example.com', true);
+  assert.equal(await ctx.isSiteEnabled('docs.example.com'), true);
+  assert.equal(await ctx.isSiteEnabled('mail.example.com'), false);
+  assert.equal((await ctx.getSettings()).enabled, false);
+  await ctx.setSiteEnabled('docs.example.com', false);
+  assert.equal(await ctx.isSiteEnabled('docs.example.com'), false);
+});
+
+await test('Alt+T 切换当前网站，角标跟着这个标签', async () => {
+  const ctx = loadBackground();
+  store['dsbt:settings'].enabled = false;
+  tabsQueryResult = [{ id: 4, url: 'https://Docs.Example.com/guide' }];
+  scriptingResults = [{ frameId: 0, result: { focused: true, top: true } }];
+  await ctx.handleCommand('toggle-translate');
+  assert.equal(store['dsbt:sites']['docs.example.com'], true);
+  assert.equal(store['dsbt:settings'].enabled, false);
+  assert.ok(badgeOps.some((op) => op.kind === 'text' && op.text === '译' && op.tabId === 4));
+  await ctx.handleCommand('toggle-translate');
+  assert.equal(store['dsbt:sites']['docs.example.com'], false);
+  assert.equal(await ctx.isSiteEnabled('other.example.com'), false);
+});
+
+await test('Alt+T 在 iframe 里只翻该框架，不写网站记忆', async () => {
+  const ctx = loadBackground();
+  tabsQueryResult = [{ id: 4, url: 'https://news.example.com/a' }];
+  scriptingResults = [
+    { frameId: 0, result: { focused: false, top: true } },
+    { frameId: 7, result: { focused: true, top: false } }
+  ];
+  await ctx.handleCommand('toggle-translate');
+  assert.equal(store['dsbt:sites'], undefined);
+  assert.equal(tabMessages.length, 1);
+  assert.equal(tabMessages[0].msg.type, 'dsbt:frame-toggle');
+  assert.equal(tabMessages[0].opts.frameId, 7);
+  assert.equal(tabMessages[0].tabId, 4);
 });
 
 console.log('\n用量统计');

@@ -77,4 +77,76 @@ test('isTranslatable：西语等拉丁目标一律翻译', () => {
   assert.equal(T.isTranslatable('1234 ---', 'es'), false);
 });
 
+console.log('翻译范围');
+
+test('表格表头和单元格要翻译', () => {
+  const tableAncestors = [{ tag: 'TR', role: '' }, { tag: 'THEAD', role: '' }, { tag: 'TABLE', role: '' }];
+  assert.equal(T.shouldTranslateOwner({ tag: 'TH', role: '', textLength: 7 }, tableAncestors), true);
+  assert.equal(
+    T.shouldTranslateOwner({ tag: 'TD', role: '', textLength: 42 }, [
+      { tag: 'TR', role: '' },
+      { tag: 'TBODY', role: '' },
+      { tag: 'TABLE', role: '' }
+    ]),
+    true
+  );
+  assert.equal(T.shouldTranslateOwner({ tag: 'CAPTION', role: '', textLength: 16 }, [{ tag: 'TABLE', role: '' }]), true);
+  assert.equal(T.shouldTranslateOwner({ tag: 'LI', role: '', textLength: 28 }, [{ tag: 'UL', role: '' }]), true);
+});
+
+test('页眉导航页脚侧栏、按钮和短链接不翻译', () => {
+  assert.equal(T.shouldTranslateOwner({ tag: 'P', role: '', textLength: 80 }, [{ tag: 'NAV', role: '' }]), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'P', role: '', textLength: 80 }, [{ tag: 'HEADER', role: '' }]), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'P', role: '', textLength: 80 }, [{ tag: 'FOOTER', role: '' }]), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'TD', role: '', textLength: 20 }, [{ tag: 'TABLE', role: '' }, { tag: 'ASIDE', role: '' }]), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'DIV', role: 'navigation', textLength: 20 }, []), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'BUTTON', role: '', textLength: 4 }, []), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'P', role: 'button', textLength: 12 }, []), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'A', role: '', textLength: 8 }, [{ tag: 'P', role: '' }]), false);
+  assert.equal(T.shouldTranslateOwner({ tag: 'A', role: '', textLength: 80 }, [{ tag: 'ARTICLE', role: '' }]), true);
+  assert.equal(T.shouldTranslateOwner({ tag: 'P', role: '', textLength: 80 }, [{ tag: 'ARTICLE', role: '' }]), true);
+});
+
+test('只有记住开启的顶层页面才自动扫描', () => {
+  assert.equal(T.shouldAutoScan({ topFrame: true, siteRemembered: true, autoRun: true }), true);
+  assert.equal(T.shouldAutoScan({ topFrame: true, siteRemembered: false, autoRun: true }), false);
+  assert.equal(T.shouldAutoScan({ topFrame: false, siteRemembered: true, autoRun: true }), false);
+  assert.equal(T.shouldAutoScan({ topFrame: true, siteRemembered: true, autoRun: false }), false);
+});
+
+test('网站键用主机名，file 页单独成键', () => {
+  assert.equal(T.hostFromUrl('https://Docs.Example.com/a'), 'docs.example.com');
+  assert.equal(T.hostFromUrl('https://www.example.com/'), 'www.example.com');
+  assert.equal(T.hostFromUrl('https://docs.example.com/'), 'docs.example.com');
+  assert.notEqual(T.hostFromUrl('https://www.example.com/'), T.hostFromUrl('https://example.com/'));
+  assert.equal(T.siteKeyFromLocation({ hostname: '', protocol: 'file:' }), 'file');
+});
+
+console.log('专名');
+
+test('产品名和人名留在译文里，普通句子仍翻译', () => {
+  const sentence = 'The team shipped Claude after Sam Altman joined OpenAI.';
+  const names = T.findProperNouns(sentence).map((span) => span.text);
+  assert.deepEqual(names, ['Claude', 'Sam Altman', 'OpenAI']);
+  const masked = T.maskProperNouns(sentence);
+  assert.equal(masked.text.includes('Claude'), false);
+  assert.equal(masked.text.includes('Sam Altman'), false);
+  assert.equal(masked.text.includes('OpenAI'), false);
+  assert.ok(masked.text.includes('team') && masked.text.includes('shipped'), masked.text);
+  const restored = T.restoreProperNouns('团队发布了 {{0}}，在 {{1}} 加入 {{2}} 之后。', masked.slots);
+  assert.ok(restored.includes('Claude'), restored);
+  assert.ok(restored.includes('Sam Altman'), restored);
+  assert.ok(restored.includes('OpenAI'), restored);
+  assert.ok(restored.includes('团队'), restored);
+  assert.equal(restored.includes('{{'), false);
+});
+
+test('句首的产品名也保留，普通句首词仍交给翻译', () => {
+  const names = T.findProperNouns('Claude writes with OpenAI models.').map((span) => span.text);
+  assert.ok(names.includes('Claude'), names.join(','));
+  assert.ok(names.includes('OpenAI'), names.join(','));
+  assert.deepEqual(T.findProperNouns('Reading the documentation helps a lot.'), []);
+  assert.deepEqual(T.findProperNouns('Hello there, save your changes.'), []);
+});
+
 console.log('\n' + passed + ' tests passed');

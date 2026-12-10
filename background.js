@@ -3,10 +3,12 @@
  */
 'use strict';
 
-importScripts('lib/pricing.js');
+importScripts('lib/pricing.js', 'lib/text.js');
 const Price = (typeof self !== 'undefined' ? self : globalThis).DSBTPrice;
+const Text = (typeof self !== 'undefined' ? self : globalThis).DSBTText;
 
 const SETTINGS_KEY = 'dsbt:settings';
+const SITES_KEY = 'dsbt:sites';
 const USAGE_KEY = 'dsbt:usage';
 
 const DEFAULTS = {
@@ -45,12 +47,51 @@ async function setSettings(patch) {
   return next;
 }
 
-async function updateBadge() {
+/**
+ * 开关按网站记住。键是主机名（含 www、不含路径）。
+ * true：这个域名下次自动开。false 或缺失：保持关。
+ * 不再用 settings.enabled 把所有标签一起翻。
+ */
+function hostFromUrl(url) {
+  return Text && Text.hostFromUrl ? Text.hostFromUrl(url) : '';
+}
+
+async function getSites() {
+  const res = await chrome.storage.local.get(SITES_KEY);
+  const map = res ? res[SITES_KEY] : null;
+  return map && typeof map === 'object' ? map : {};
+}
+
+function isSiteOn(sites, host) {
+  return !!(host && sites && sites[host] === true);
+}
+
+async function isSiteEnabled(host) {
+  const sites = await getSites();
+  return isSiteOn(sites, host);
+}
+
+async function setSiteEnabled(host, on) {
+  const sites = await getSites();
+  if (!host) return sites;
+  sites[host] = on === true;
+  await chrome.storage.local.set({ [SITES_KEY]: sites });
+  return sites;
+}
+
+async function setTabBadge(tabId, on) {
+  if (tabId == null) return;
   try {
-    const s = await getSettings();
-    const on = s.enabled === true;
-    await chrome.action.setBadgeBackgroundColor({ color: '#8a8e99' });
-    await chrome.action.setBadgeText({ text: on ? '译' : '' });
+    await chrome.action.setBadgeBackgroundColor({ color: '#8a8e99', tabId });
+    await chrome.action.setBadgeText({ text: on ? '译' : '', tabId });
+  } catch (e) {
+    /* ignore */
+  }
+}
+
+async function clearGlobalBadge() {
+  try {
+    await chrome.action.setBadgeText({ text: '' });
   } catch (e) {
     /* ignore */
   }
@@ -59,7 +100,7 @@ async function updateBadge() {
 chrome.runtime.onInstalled.addListener(async () => {
   const res = await chrome.storage.local.get(SETTINGS_KEY);
   if (!res || !res[SETTINGS_KEY]) await chrome.storage.local.set({ [SETTINGS_KEY]: DEFAULTS });
-  updateBadge();
+  clearGlobalBadge();
   try {
     const maybe = chrome.action.setTitle({ title: 'Gloss · 夹译' });
     if (maybe && typeof maybe.catch === 'function') maybe.catch(() => {});
@@ -68,11 +109,7 @@ chrome.runtime.onInstalled.addListener(async () => {
   }
 });
 
-chrome.runtime.onStartup.addListener(() => updateBadge());
-
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes[SETTINGS_KEY]) updateBadge();
-});
+chrome.runtime.onStartup.addListener(() => clearGlobalBadge());
 
 /* ------------------------------------------------------------------ */
 /* 缓存（内存 LRU，Service Worker 重启后自动失效）                      */
@@ -185,11 +222,13 @@ async function ensureOffscreen() {
 async function callOffscreen(payload, timeoutMs) {
   await ensureOffscreen();
   const send = () => chrome.runtime.sendMessage(Object.assign({ channel: 'dsbt:offscreen' }, payload));
-  const race = (p, ms) =>
-    Promise.race([
-      p,
-      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))
-    ]);
+  const race = (p, ms) => {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('timeout')), ms);
+    });
+    return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+  };
 
   try {
     return await race(send(), timeoutMs || 60000);
@@ -321,7 +360,9 @@ async function customTranslate(texts, lang, settings) {
     'Translate every string of the input JSON array into ' + target + '. ' +
     'Some strings are single terms or short collocations; translate them as a dictionary would, ' +
     'giving the most common meaning in that field rather than a full sentence. ' +
-    'Keep code identifiers, URLs, e-mail addresses, numbers and product names unchanged. ' +
+    'Keep code identifiers, URLs, e-mail addresses and numbers unchanged. ' +
+    'Keep product names and personal names exactly as written (for example OpenAI, Claude, or a person\'s name); do not translate or transliterate them. ' +
+    'Placeholder tokens such as {{0}} must be copied unchanged. ' +
     'Preserve the original meaning and tone; do not add explanations. ' +
     'Return ONLY a JSON object like {"translations":["…","…"]} with exactly the same number of items in the same order.';
 
@@ -389,14 +430,22 @@ async function resolveEngine(settings) {
   if (settings.engine && settings.engine !== 'auto') return settings.engine;
   const lang = normalizeLang(settings.lang);
 
-  // 已下载的内置模型优先：离线、免费、不出本机
+  // 自动模式永远不走自定义 API。填了 Key 也要手动选「自定义 API」才会计费。
+  // 顺序：已下载的内置模型 → Google → 回落到内置并提示下载。
   const avail = await builtinAvailability(lang);
   if (avail === 'available') return 'builtin';
-  // 用户配了自己的 Key，说明网络/合规上更可控，优先用它
-  if (settings.apiKey && settings.apiBase) return 'custom';
   if (await probeGoogle()) return 'google';
-  // 还没下载模型：走内置，由页面里的按钮触发一次性下载
   return 'builtin';
+}
+
+function protectText(text) {
+  if (!Text || typeof Text.maskProperNouns !== 'function') return { text: String(text || ''), slots: [] };
+  return Text.maskProperNouns(text);
+}
+
+function restoreText(text, slots) {
+  if (!Text || typeof Text.restoreProperNouns !== 'function') return text;
+  return Text.restoreProperNouns(text, slots);
 }
 
 async function translateWith(engine, texts, lang, settings) {
@@ -424,6 +473,7 @@ async function handleTranslate(msg) {
     return { ok: false, error: describeError(e), engine: 'none' };
   }
 
+  const prepared = texts.map((text) => protectText(text));
   const results = new Array(texts.length).fill('');
   const missing = [];
   texts.forEach((text, i) => {
@@ -433,29 +483,32 @@ async function handleTranslate(msg) {
   });
 
   if (missing.length) {
-    const unique = [];
+    const jobs = [];
     const seen = new Set();
     for (const i of missing) {
       const t = texts[i];
       if (!t || seen.has(t)) continue;
       seen.add(t);
-      unique.push(t);
+      jobs.push({ text: t, masked: prepared[i].text, slots: prepared[i].slots });
     }
 
     let payload;
     try {
-      payload = await translateWith(engine, unique, lang, settings);
+      payload = await translateWith(engine, jobs.map((job) => job.masked), lang, settings);
     } catch (e) {
       return { ok: false, error: describeError(e), engine, needsGesture: !!(e && e.needsGesture) };
     }
 
     const out = payload.results;
     const map = new Map();
-    unique.forEach((t, i) => {
-      const zh = String((out && out[i]) || '').trim();
+    const restored = [];
+    jobs.forEach((job, i) => {
+      const raw = String((out && out[i]) || '').trim();
+      const zh = raw ? restoreText(raw, job.slots) : '';
+      restored.push(zh);
       if (zh) {
-        map.set(t, zh);
-        cacheSet(engine + '|' + lang + '|' + t, zh);
+        map.set(job.text, zh);
+        cacheSet(engine + '|' + lang + '|' + job.text, zh);
       }
     });
     missing.forEach((i) => {
@@ -467,8 +520,8 @@ async function handleTranslate(msg) {
       await recordUsage({
         engine,
         model: payload.model || settings.model || engine,
-        inputs: unique,
-        outputs: out,
+        inputs: jobs.map((job) => job.text),
+        outputs: restored,
         usage: payload.usage,
         settings
       });
@@ -676,36 +729,83 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch((e) => sendResponse({ ok: false, error: describeError(e) }));
     return true;
   }
+
+  if (msg.type === 'dsbt:badge') {
+    const tabId = msg.tabId != null ? msg.tabId : sender && sender.tab && sender.tab.id;
+    setTabBadge(tabId, msg.on === true);
+    return;
+  }
 });
 
 /* ------------------------------------------------------------------ */
 /* 快捷键                                                              */
 /* ------------------------------------------------------------------ */
 
-chrome.commands.onCommand.addListener(async (command) => {
+/** 快捷键落在内嵌框架里时，只翻那一个框架，不改网站记忆。 */
+async function focusedContentFrame(tabId) {
+  try {
+    if (!chrome.scripting || typeof chrome.scripting.executeScript !== 'function') {
+      return { top: true, frameId: 0 };
+    }
+    const results = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: () => {
+        let top = true;
+        try {
+          top = window.top === window;
+        } catch (e) {
+          top = false;
+        }
+        return { focused: document.hasFocus(), top };
+      }
+    });
+    const hit = (results || []).find((r) => r && r.result && r.result.focused && r.result.top === false);
+    if (hit && hit.frameId != null) return { top: false, frameId: hit.frameId };
+    return { top: true, frameId: 0 };
+  } catch (e) {
+    return { top: true, frameId: 0 };
+  }
+}
+
+async function handleCommand(command) {
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!tab || tab.id == null) return;
   if (command === 'toggle-translate') {
-    const s = await getSettings();
-    await setSettings({ enabled: s.enabled !== true });
+    const frame = await focusedContentFrame(tab.id);
+    if (frame && frame.top === false && frame.frameId != null) {
+      chrome.tabs.sendMessage(tab.id, { type: 'dsbt:frame-toggle' }, { frameId: frame.frameId }).catch(() => {});
+      return;
+    }
+    const host = hostFromUrl(tab.url || '');
+    if (!host) return;
+    const on = await isSiteEnabled(host);
+    await setSiteEnabled(host, !on);
+    await setTabBadge(tab.id, !on);
     return;
   }
   if (command === 'rescan-page') {
-    chrome.tabs.sendMessage(tab.id, { type: 'dsbt:scan' }).catch(() => {});
+    chrome.tabs.sendMessage(tab.id, { type: 'dsbt:scan' }, { frameId: 0 }).catch(() => {});
     return;
   }
   if (command === 'export-page') {
-    const res = await chrome.tabs.sendMessage(tab.id, { type: 'dsbt:export' }).catch(() => null);
+    const res = await chrome.tabs.sendMessage(tab.id, { type: 'dsbt:export' }, { frameId: 0 }).catch(() => null);
     if (res && res.ok && res.model && Array.isArray(res.model.items) && res.model.items.length) {
       await openExport({ model: res.model }).catch(() => {});
     } else {
       try {
-        await chrome.action.setBadgeBackgroundColor({ color: '#b26a00' });
-        await chrome.action.setBadgeText({ text: '无译文' });
-        setTimeout(() => updateBadge(), 1600);
+        await chrome.action.setBadgeBackgroundColor({ color: '#b26a00', tabId: tab.id });
+        await chrome.action.setBadgeText({ text: '无译文', tabId: tab.id });
+        const host = hostFromUrl(tab.url || '');
+        setTimeout(() => {
+          isSiteEnabled(host).then((on) => setTabBadge(tab.id, on));
+        }, 1600);
       } catch (e) {
         /* ignore */
       }
     }
   }
+}
+
+chrome.commands.onCommand.addListener((command) => {
+  handleCommand(command).catch(() => {});
 });

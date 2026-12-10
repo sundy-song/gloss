@@ -19,6 +19,7 @@
   window.__dsbtLoaded = true;
 
   const SETTINGS_KEY = 'dsbt:settings';
+  const SITES_KEY = 'dsbt:sites';
   const DEFAULTS = {
     enabled: false,
     autoRun: true,
@@ -55,7 +56,8 @@
 
   const state = {
     settings: Object.assign({}, DEFAULTS),
-    enabled: true,
+    // 读到「这个网站是否记住开启」之前保持关闭，避免未记住的页面先发出请求。
+    enabled: false,
     mode: 'bilingual',
     lang: 'zh',
     running: false,
@@ -105,6 +107,35 @@
     return displayOf(el) !== 'inline';
   }
 
+  const SKIP_REGION_SELECTOR = 'header,nav,footer,aside,[role="banner"],[role="navigation"],[role="contentinfo"],[role="complementary"]';
+
+  function isButtonEl(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.tagName === 'BUTTON') return true;
+    return (el.getAttribute('role') || '').toLowerCase() === 'button';
+  }
+
+  function inSkippedRegion(el) {
+    if (!el || !el.closest) return false;
+    return !!el.closest(SKIP_REGION_SELECTOR);
+  }
+
+  function ancestorChain(el) {
+    const out = [];
+    let node = el && el.parentElement;
+    let depth = 0;
+    while (node && depth < 48) {
+      out.push({ tag: node.tagName, role: node.getAttribute('role') || '' });
+      node = node.parentElement;
+      depth += 1;
+    }
+    return out;
+  }
+
+  function currentSiteKey() {
+    return T.siteKeyFromLocation ? T.siteKeyFromLocation(location) : '';
+  }
+
   function isOwner(el) {
     return isControl(el) || isBlockish(el);
   }
@@ -137,6 +168,7 @@
         if (child.nodeType !== 1) continue;
         if (child === owner) continue;
         if (SKIP_TAGS.has(child.tagName)) continue;
+        if (isButtonEl(child) || inSkippedRegion(child)) continue;
         if (child.hasAttribute('data-dsbt-block') || child.hasAttribute('data-dsbt-inline')) continue;
         if (isBlockish(child) || isControl(child)) continue;
         walk(child);
@@ -160,6 +192,8 @@
         const parent = node.parentElement;
         if (!parent) return NodeFilter.FILTER_REJECT;
         if (SKIP_TAGS.has(parent.tagName)) return NodeFilter.FILTER_REJECT;
+        if (inSkippedRegion(parent) || isButtonEl(parent)) return NodeFilter.FILTER_REJECT;
+        if (parent.closest && parent.closest('button,[role="button"]')) return NodeFilter.FILTER_REJECT;
         if (parent.closest('[data-dsbt-block],[data-dsbt-inline],[data-dsbt-terms],[data-dsbt-note-card],[contenteditable="true"],[contenteditable=""]')) {
           return NodeFilter.FILTER_REJECT;
         }
@@ -197,6 +231,10 @@
       if (!text) continue;
       if (text.length > MAX_TEXT_PER_JOB) text = text.slice(0, MAX_TEXT_PER_JOB);
       if (!T.isTranslatable(text, state.lang, { minLength: 2 })) continue;
+      if (T.shouldTranslateOwner && !T.shouldTranslateOwner(
+        { tag: owner.tagName, role: owner.getAttribute('role') || '', textLength: text.length },
+        ancestorChain(owner)
+      )) continue;
 
       const kind = isControl(owner) && text.length <= 32 ? 'inline' : 'block';
       jobs.push({ owner, nodes, text, kind });
@@ -633,7 +671,6 @@
   })();
 
   function ensureHud() {
-    if (!isTopFrame) return null;
     if (hudHost && hudHost.isConnected) return hudHost;
     hudHost = document.createElement('div');
     hudHost.id = 'dsbt-hud-host';
@@ -788,8 +825,6 @@
     const settings = Object.assign({}, DEFAULTS, next || {});
     state.settings = settings;
 
-    const enabled = settings.enabled === true;
-    const wasEnabled = prev.enabled === true;
     state.mode = settings.mode === 'replace' ? 'replace' : 'bilingual';
     state.lang = T.normalizeLang(settings.lang);
 
@@ -805,26 +840,59 @@
       prev.mode !== settings.mode || prev.apiBase !== settings.apiBase || prev.apiKey !== settings.apiKey ||
       prev.model !== settings.model;
 
-    if (!enabled) {
-      state.enabled = false;
-      clearAll();
-      return;
-    }
-
-    state.enabled = true;
+    // 开或关只看网站记忆（顶层）或本框架的 Alt+T（iframe），不看全局 enabled。
+    if (!state.enabled) return;
     if (engineChanged) state.needsGesture = false;
-    if (!initial && (engineChanged || !wasEnabled)) {
+    if (!initial && engineChanged) {
       clearAll();
+      state.enabled = true;
       scheduleScan(120);
+    }
+  }
+
+  function reportBadge() {
+    if (!isTopFrame) return;
+    try {
+      chrome.runtime.sendMessage({ type: 'dsbt:badge', on: state.enabled === true });
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
+  /**
+   * 顶层页面跟网站记忆走。iframe 不读这份记忆，默认保持关闭。
+   */
+  function applySiteMemory(sites, initial) {
+    if (!isTopFrame) return;
+    const on = !!(sites && sites[currentSiteKey()] === true);
+    if (!on) {
+      if (state.enabled) {
+        state.enabled = false;
+        clearAll();
+      }
       return;
     }
-    if (initial && settings.autoRun !== false) scheduleScan(400);
+    const was = state.enabled === true;
+    state.enabled = true;
+    if (was && !initial) return;
+    if (initial) {
+      if (T.shouldAutoScan({ topFrame: true, siteRemembered: true, autoRun: state.settings.autoRun })) {
+        scheduleScan(400);
+      }
+      return;
+    }
+    clearAll();
+    state.enabled = true;
+    scheduleScan(120);
   }
 
   function loadSettings() {
     try {
-      chrome.storage.local.get(SETTINGS_KEY, (res) => {
-        applySettings(res ? res[SETTINGS_KEY] : null, true);
+      chrome.storage.local.get([SETTINGS_KEY, SITES_KEY], (res) => {
+        const bag = res || {};
+        applySettings(bag[SETTINGS_KEY], true);
+        applySiteMemory(bag[SITES_KEY], true);
+        reportBadge();
       });
     } catch (e) {
       applySettings(null, true);
@@ -833,8 +901,12 @@
 
   try {
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== 'local' || !changes[SETTINGS_KEY]) return;
-      applySettings(changes[SETTINGS_KEY].newValue, false);
+      if (area !== 'local') return;
+      if (changes[SETTINGS_KEY]) applySettings(changes[SETTINGS_KEY].newValue, false);
+      if (changes[SITES_KEY]) {
+        applySiteMemory(changes[SITES_KEY].newValue, false);
+        reportBadge();
+      }
     });
   } catch (e) {
     /* 扩展被重载后旧上下文会抛错，忽略 */
@@ -895,23 +967,51 @@
   try {
     chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'dsbt:badge-query') {
+        if (!isTopFrame) return;
+        sendResponse({ ok: true, on: state.enabled === true });
+        return;
+      }
+      if (msg.type === 'dsbt:frame-toggle') {
+        if (isTopFrame) return;
+        const next = state.enabled !== true;
+        if (!next) {
+          state.enabled = false;
+          clearAll();
+          flashHud('已关闭此框架的翻译', false, 2000);
+          sendResponse({ ok: true, enabled: false });
+          return;
+        }
+        clearAll();
+        state.enabled = true;
+        scheduleScan(80);
+        flashHud('已开始翻译此框架', false, 2000);
+        sendResponse(statusPayload());
+        return;
+      }
+      if (!isTopFrame && (msg.type === 'dsbt:status' || msg.type === 'dsbt:scan' || msg.type === 'dsbt:export')) {
+        return;
+      }
       if (msg.type === 'dsbt:status') {
         sendResponse(statusPayload());
         return;
       }
       if (msg.type === 'dsbt:scan') {
+        // 「翻译本页」先写入网站记忆，再发扫描。存储通知可能还没到，这里直接开。
+        if (!state.enabled && msg.remembered === true && isTopFrame) state.enabled = true;
         if (!state.enabled) {
-          sendResponse({ ok: false, error: '双语翻译当前已关闭，请先打开开关' });
+          sendResponse({ ok: false, error: '这个网站的翻译当前是关闭的，请先打开开关' });
           return;
         }
         clearTimeout(scanTimer);
         enqueueScan(document.body);
-        flashHud('已开始翻译本页', false, 2000);
+        flashHud(isTopFrame ? '已开始翻译本页' : '已开始翻译此框架', false, 2000);
         sendResponse(statusPayload());
         return;
       }
       if (msg.type === 'dsbt:clear') {
         clearAll();
+        if (!isTopFrame) state.enabled = false;
         flashHud('已清除本页译文', false, 2000);
         sendResponse(statusPayload());
         return;

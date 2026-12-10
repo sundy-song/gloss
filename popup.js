@@ -4,6 +4,7 @@
 'use strict';
 
 const SETTINGS_KEY = 'dsbt:settings';
+const SITES_KEY = 'dsbt:sites';
 
 const LANG_VALUES = ['zh', 'zh-Hant', 'ja', 'ko', 'es', 'fr', 'de', 'ru'];
 const LANG_LABEL = {
@@ -81,6 +82,8 @@ const el = {
 let settings = Object.assign({}, DEFAULTS);
 let activeTab = null;
 let statusTimer = 0;
+let siteMap = {};
+let currentHost = '';
 
 /* ------------------------------------------------------------------ */
 /* 基础                                                                */
@@ -103,8 +106,11 @@ async function loadSettings() {
   renderSettings();
 }
 
+function siteOn() {
+  return !!(currentHost && siteMap[currentHost] === true);
+}
+
 function renderSettings() {
-  el.enabled.checked = settings.enabled === true;
   el.lang.value = LANG_VALUES.indexOf(settings.lang) >= 0 ? settings.lang : 'zh';
   el.learn.checked = settings.learn !== false;
   el.engine.value = settings.engine || 'auto';
@@ -141,6 +147,26 @@ async function saveSettings(patch) {
   settings = Object.assign({}, settings, patch);
   await chrome.storage.local.set({ [SETTINGS_KEY]: settings });
   el.custom.classList.toggle('hidden', el.engine.value !== 'custom');
+}
+
+async function loadSites() {
+  const res = await chrome.storage.local.get(SITES_KEY);
+  const map = res && res[SITES_KEY];
+  siteMap = map && typeof map === 'object' ? map : {};
+  el.enabled.checked = siteOn();
+  el.enabled.disabled = !currentHost;
+}
+
+async function saveSite(host, on) {
+  if (!host) return;
+  siteMap = Object.assign({}, siteMap);
+  siteMap[host] = on === true;
+  await chrome.storage.local.set({ [SITES_KEY]: siteMap });
+  try {
+    chrome.runtime.sendMessage({ type: 'dsbt:badge', on: on === true, tabId: activeTab && activeTab.id });
+  } catch (e) {
+    /* 角标失败不影响开关 */
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -195,7 +221,7 @@ async function refreshStatus() {
     return;
   }
   try {
-    const res = await chrome.tabs.sendMessage(activeTab.id, { type: 'dsbt:status' });
+    const res = await chrome.tabs.sendMessage(activeTab.id, { type: 'dsbt:status' }, { frameId: 0 });
     if (!res || !res.ok) {
       setStatus('本页脚本未就绪，点击「翻译本页」即可启动', '');
       return;
@@ -203,7 +229,7 @@ async function refreshStatus() {
     const done = res.stats ? res.stats.done : 0;
     const langLabel = LANG_LABEL[res.lang] || LANG_LABEL.zh;
     if (res.error) setStatus('翻译失败：' + res.error, 'err');
-    else if (!settings.enabled) setStatus('默认关闭 · 打开右上角开关，或点「翻译本页」', '');
+    else if (!siteOn()) setStatus((currentHost || '这个网站') + ' 未开启 · 打开开关会记住，其他网站保持关闭', '');
     else if (res.pending > 0) setStatus('正在翻译… 已完成 ' + done + ' 处', '');
     else if (done > 0) setStatus('已插入 ' + done + ' 处' + langLabel + '译文', 'ok');
     else setStatus('暂未翻译；点击「翻译本页」开始', '');
@@ -217,11 +243,12 @@ async function refreshStatus() {
 /* ------------------------------------------------------------------ */
 
 el.enabled.addEventListener('change', async () => {
-  await saveSettings({ enabled: el.enabled.checked });
-  const tab = await findActiveTab();
-  if (tab && tab.id != null) {
-    chrome.tabs.sendMessage(tab.id, { type: 'dsbt:status' }).catch(() => {});
+  if (!currentHost) {
+    el.enabled.checked = false;
+    setStatus('请切换到普通网页后使用', 'err');
+    return;
   }
+  await saveSite(currentHost, el.enabled.checked);
   setTimeout(refreshStatus, 200);
 });
 
@@ -254,8 +281,14 @@ el.scan.addEventListener('click', async () => {
     setStatus('没有可用的标签页', 'err');
     return;
   }
-  if (!settings.enabled) {
-    await saveSettings({ enabled: true });
+  activeTab = tab;
+  if (window.DSBTText) currentHost = window.DSBTText.hostFromUrl(tab.url || '');
+  if (!currentHost) {
+    setStatus('请切换到普通网页后使用', 'err');
+    return;
+  }
+  if (!siteOn()) {
+    await saveSite(currentHost, true);
     el.enabled.checked = true;
     await new Promise((r) => setTimeout(r, 150));
   }
@@ -265,7 +298,7 @@ el.scan.addEventListener('click', async () => {
     return;
   }
   try {
-    const res = await chrome.tabs.sendMessage(tab.id, { type: 'dsbt:scan' });
+    const res = await chrome.tabs.sendMessage(tab.id, { type: 'dsbt:scan', remembered: true }, { frameId: 0 });
     if (res && res.ok === false) setStatus(res.error || '翻译失败', 'err');
     else setStatus('已开始翻译本页…', '');
   } catch (e) {
@@ -406,7 +439,7 @@ el.exportOpen.addEventListener('click', async () => {
     }
     let model = null;
     try {
-      const res = await chrome.tabs.sendMessage(tab.id, { type: 'dsbt:export' });
+      const res = await chrome.tabs.sendMessage(tab.id, { type: 'dsbt:export' }, { frameId: 0 });
       if (res && res.ok) model = res.model;
     } catch (e) {
       model = null;
@@ -535,6 +568,18 @@ el.usageReset.addEventListener('click', async () => {
   el.version.textContent = 'v' + chrome.runtime.getManifest().version;
   await loadSettings();
   activeTab = await findActiveTab();
+  currentHost = window.DSBTText && activeTab ? window.DSBTText.hostFromUrl(activeTab.url || '') : '';
+  await loadSites();
+  try {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local' || !changes[SITES_KEY]) return;
+      const map = changes[SITES_KEY].newValue;
+      siteMap = map && typeof map === 'object' ? map : {};
+      el.enabled.checked = siteOn();
+    });
+  } catch (e) {
+    /* ignore */
+  }
   await refreshStatus();
   statusTimer = setInterval(refreshStatus, 1500);
   window.addEventListener('unload', () => clearInterval(statusTimer));

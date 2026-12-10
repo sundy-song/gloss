@@ -17,6 +17,7 @@
 
   const NOTES_KEY = 'dsbt:notes';
   const SETTINGS_KEY = 'dsbt:settings';
+  const SITES_KEY = 'dsbt:sites';
   const MAX_RECORDS_PER_PAGE = 500;
   const HOST_ID = 'dsbt-anno-host';
 
@@ -41,6 +42,19 @@
   function pageKey() {
     const u = new URL(location.href);
     return u.origin + u.pathname + u.search;
+  }
+
+  function siteKey() {
+    if (window.DSBTText && window.DSBTText.siteKeyFromLocation) return window.DSBTText.siteKeyFromLocation(location);
+    const host = String(location.hostname || '').toLowerCase();
+    if (host) return host;
+    if (location.protocol === 'file:') return 'file';
+    return '';
+  }
+
+  function siteRemembered(sites) {
+    const key = siteKey();
+    return !!(key && sites && sites[key] === true);
   }
 
   function newId() {
@@ -557,11 +571,11 @@
 
   async function init() {
     try {
-      const res = await chrome.storage.local.get([NOTES_KEY, SETTINGS_KEY]);
+      const res = await chrome.storage.local.get([NOTES_KEY, SETTINGS_KEY, SITES_KEY]);
       const map = (res && res[NOTES_KEY]) || {};
       state.records = Array.isArray(map[pageKey()]) ? map[pageKey()] : [];
       const settings = (res && res[SETTINGS_KEY]) || {};
-      state.enabled = settings.enabled === true;
+      state.enabled = siteRemembered(res && res[SITES_KEY]);
       const scale = Number(settings.zhScale);
       state.scale = Number.isFinite(scale) && scale >= 0.8 && scale <= 1.6 ? scale : 1;
       document.documentElement.style.setProperty('--dsbt-zh-scale', String(state.scale));
@@ -578,9 +592,8 @@
 
   try {
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== 'local' || !changes[SETTINGS_KEY]) return;
-      const next = changes[SETTINGS_KEY].newValue || {};
-      const on = next.enabled === true;
+      if (area !== 'local' || !changes[SITES_KEY]) return;
+      const on = siteRemembered(changes[SITES_KEY].newValue || {});
       if (on === state.enabled) return;
       state.enabled = on;
       if (on) {

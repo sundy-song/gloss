@@ -56,6 +56,7 @@
         "https://*/*"
       ],
       "js": [
+        "lib/text.js",
         "annotate.js"
       ],
       "run_at": "document_idle",
@@ -68,7 +69,7 @@
         "default": "Alt+T",
         "mac": "Alt+T"
       },
-      "description": "开启/关闭本页双语翻译"
+      "description": "开启/关闭当前网站的双语翻译"
     },
     "rescan-page": {
       "suggested_key": {
