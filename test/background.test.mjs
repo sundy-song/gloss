@@ -52,7 +52,10 @@ function createChrome() {
       sendMessage: async (msg) => {
         if (msg && msg.channel === 'dsbt:offscreen') {
           if (msg.type === 'availability') return { ok: true, availability: offscreenAvailability };
-          if (msg.type === 'translate') return { ok: true, results: (msg.texts || []).map(() => '') };
+          if (msg.type === 'translate') {
+            offscreenMessages.push(msg);
+            return { ok: true, results: (msg.texts || []).map(() => '') };
+          }
         }
         return undefined;
       },
@@ -100,6 +103,7 @@ let scriptingResults = [{ frameId: 0, result: { focused: true, top: true } }];
 let tabMessages = [];
 let badgeOps = [];
 let offscreenAvailability = 'unsupported';
+let offscreenMessages = [];
 let fetchImpl = async () => {
   throw new Error('fetch not stubbed');
 };
@@ -128,6 +132,7 @@ function loadBackground() {
   tabMessages = [];
   badgeOps = [];
   offscreenAvailability = 'unsupported';
+  offscreenMessages = [];
   const sandbox = {
     chrome: createChrome(),
     fetch: fakeFetch,
@@ -281,7 +286,95 @@ await test('译文保留产品名和人名，句子其余部分仍翻译', async
   assert.equal(sent.includes('OpenAI'), false, sent);
   assert.equal(sent.includes('Claude'), false, sent);
   assert.equal(sent.includes('Sam Altman'), false, sent);
-  assert.match(JSON.parse(fetchCalls[0].init.body).messages[0].content, /personal names|OpenAI/);
+  assert.match(JSON.parse(fetchCalls[0].init.body).messages[0].content, /产品名|人名/);
+});
+
+await test('正文和词卡使用不同的短提示，并带上温度', async () => {
+  const ctx = loadBackground();
+  const prose = [
+    '你在给正在看英文原文的人补一句中文。',
+    '用口语写出这句在说什么，句子短，顺，像在旁边解释，不要像公告或教科书。',
+    '按中文自己的说法重讲。不要搬英文的被动和长从句，不要写「被…所」「通过…来」。',
+    '术语、产品名、人名、代码、网址和数字按原文留下，不要翻译，也不要音译。',
+    '{{0}} 这类占位符原样保留。',
+    '不要加开头，不要总结，不要写「意为」「该」「进行」。',
+    '只返回 JSON：{"translations":["…"]}，条数和顺序与输入相同。'
+  ].join('\n');
+  const gloss = [
+    '每个字符串是一个英文词，或两三个词的搭配。',
+    '只给一个最常用的中文说法，不要造句，不要解释，不要写「指的是」「意为」。',
+    '产品名和人名原样保留。',
+    '只返回 JSON：{"translations":["…"]}，条数和顺序与输入相同。'
+  ].join('\n');
+  assert.equal(ctx.proseSystemPrompt('zh'), prose);
+  assert.equal(ctx.glossSystemPrompt('zh'), gloss);
+  assert.equal(ctx.proseSystemPrompt('zh').includes('值得注意的是'), false);
+  assert.equal(ctx.proseSystemPrompt('zh').includes('综上所述'), false);
+  assert.equal(ctx.proseSystemPrompt('zh').includes('precise translation engine'), false);
+  assert.match(ctx.proseSystemPrompt('ja'), /补一句日语/);
+  assert.match(ctx.proseSystemPrompt('ja'), /不要写成中文/);
+  assert.equal(ctx.proseSystemPrompt('ja').includes('补一句中文'), false);
+  assert.match(ctx.glossSystemPrompt('ja'), /日语/);
+  assert.match(ctx.glossSystemPrompt('ja'), /不要写成中文/);
+
+  fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    const texts = JSON.parse(body.messages[1].content).texts;
+    return customResponse({ translations: texts.map(() => '中文') });
+  };
+  await ctx.handleTranslate({ texts: ['Hello there'], purpose: 'prose' });
+  const proseBody = JSON.parse(fetchCalls[0].init.body);
+  assert.equal(proseBody.messages[0].content, prose);
+  assert.equal(proseBody.temperature, 0.3);
+
+  await ctx.handleTranslate({ texts: ['working memory'], purpose: 'gloss' });
+  const glossBody = JSON.parse(fetchCalls[1].init.body);
+  assert.equal(glossBody.messages[0].content, gloss);
+  assert.equal(glossBody.temperature, 0);
+});
+
+await test('temperature 被拒绝时去掉再试', async () => {
+  const ctx = loadBackground();
+  let n = 0;
+  fetchImpl = async (url, init) => {
+    n += 1;
+    const body = JSON.parse(init.body);
+    if (n === 1) {
+      assert.equal(body.temperature, 0.3);
+      return { ok: false, status: 400, async text() { return 'temperature unsupported'; } };
+    }
+    assert.equal(body.temperature, undefined);
+    const texts = JSON.parse(body.messages[1].content).texts;
+    return customResponse({ translations: texts.map((t) => '译:' + t) });
+  };
+  const res = await ctx.handleTranslate({ texts: ['Hello there'], purpose: 'prose' });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(n, 2);
+});
+
+await test('Google 和内置请求不带文风提示', async () => {
+  const ctx = loadBackground();
+  store['dsbt:settings'].engine = 'google';
+  fetchImpl = async (url) => {
+    assert.match(String(url), /translate\.googleapis\.com/);
+    assert.equal(String(url).includes('补一句'), false);
+    assert.equal(String(url).includes('temperature'), false);
+    return googlePayload('译文');
+  };
+  const googleRes = await ctx.handleTranslate({ texts: ['Hello there'], purpose: 'prose' });
+  assert.equal(googleRes.ok, true, JSON.stringify(googleRes));
+  assert.equal(googleRes.engine, 'google');
+
+  store['dsbt:settings'].engine = 'builtin';
+  offscreenAvailability = 'available';
+  const builtinRes = await ctx.handleTranslate({ texts: ['Hello there'], purpose: 'gloss' });
+  assert.equal(builtinRes.engine, 'builtin');
+  assert.ok(offscreenMessages.length >= 1);
+  offscreenMessages.forEach((msg) => {
+    assert.equal(msg.system, undefined);
+    assert.equal(msg.temperature, undefined);
+    assert.equal(JSON.stringify(msg).includes('补一句'), false);
+  });
 });
 
 await test('请求体包含目标语言与模型名', async () => {
